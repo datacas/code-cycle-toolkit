@@ -130,6 +130,7 @@ All keys live under `code_cycle`. `run_cycle.py` **refuses any key not in this t
 | `security_review.always_when.labels` | label terms, matched by meaning | built-in defaults | same |
 | `orchestration.mode` | `auto` · `single_agent` · `claude_codex` | `auto` | `cc-orchestrator` |
 | `calibration.profiles.<alias>.provider` / `.model` / `.effort` | strings | — | `cc-orca-orchestrator` with `paired_review=true` |
+| `recovery.secret_paths` | glob list, added to the versioned defaults (never removes one) | none | recovery checkpoints (`scripts/recovery_checkpoints.py`); see [Recovery checkpoints](recovery-checkpoints.md#secrets) |
 
 A configuration file that exists but can't be read (bad YAML, PyYAML missing, wrong shape) **stops** `run_cycle.py`. It never falls back to the defaults. Use `--no-config` to run on the defaults deliberately.
 
@@ -471,6 +472,8 @@ Nothing below is written into your repository, except a project-scope installati
 | `~/.config/code-cycle-toolkit/calibration/` | Paired-review campaign store |
 | `~/.code-cycle/runtime/` | Global runtime installation |
 | `<repo>/.code-cycle/runtime/` + `.code-cycle/.gitignore` | Project runtime installation |
+| `refs/code-cycle/recovery/<id>` and their objects, in the repository's Git object store | Private recovery checkpoints of writing stages; never branches or tags, never pushed. See [Recovery checkpoints](recovery-checkpoints.md). |
+| `<git dir>/code-cycle-writer.lock` | The toolkit writer lock of a worktree during a writing stage |
 
 On Windows, the `~/.config/code-cycle-toolkit` directory is `%APPDATA%\code-cycle-toolkit`.
 

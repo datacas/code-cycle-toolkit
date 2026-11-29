@@ -202,6 +202,7 @@ FOREIGN_KEYS = frozenset({
     "security_review",   # security_gate.py
     "orchestration",     # cc-orchestrator
     "calibration",       # cc-orca-orchestrator paired review
+    "recovery",          # recovery_checkpoints.py: secret_paths (#503)
 })
 
 #: Every key `code_cycle` may carry. Anything else is a typo or a key this
@@ -459,7 +460,7 @@ def load_config(path: Path) -> dict:
         "code_cycle.routing", "code_cycle.calibration",
         "code_cycle.issue_review", "code_cycle.resolve",
         "code_cycle.allowed_commands", "code_cycle.ci", "code_cycle.docker",
-        "code_cycle.execution",
+        "code_cycle.execution", "code_cycle.recovery",
     ):
         section, value = config, None
         for part in key.split("."):
