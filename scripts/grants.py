@@ -1145,7 +1145,9 @@ class ConsentBroker:
                 continue
             if grant is None:
                 note = (f"{grant_id}: resume grant cannot apply; no matching grant is registered. "
-                        "Check the id in this work item's earlier permission request, or omit this answer.")
+                        f"{self._resume_failure(grant_id)} "
+                        "Check the id in this work item's current permission request, or omit this "
+                        "answer: the next refusal records the current id.")
             else:
                 scope = grant.scope_for(executor, self.platform)
                 if scope is None:
@@ -1159,6 +1161,18 @@ class ConsentBroker:
                         continue
             if note not in self.notes:
                 self.notes.append(note)
+
+    def _resume_failure(self, grant_id: str) -> str:
+        """Name the lookup that failed, so an unapplied answer is never silent (#486)."""
+        where = f"repository {self.repo_id}, task {self.task_id}"
+        recorded = [request for request in self.resume_requests if request.get("grant") == grant_id]
+        if not recorded:
+            return (f"Failed lookup: no permission request with this id is recorded for {where}; "
+                    "the id is missing or belongs to another repository or work item.")
+        executors = sorted({str(request.get("executor")) for request in recorded})
+        return (f"Failed scope: the request recorded for {where} (executor "
+                f"{', '.join(executors)}) no longer rebuilds this id with the same scope and "
+                "risks; the recorded decision is stale.")
 
     def _resume_grant(self, grant_id: str) -> SensitiveGrant | None:
         """Rebuild a grant only from this task's recorded permission request."""

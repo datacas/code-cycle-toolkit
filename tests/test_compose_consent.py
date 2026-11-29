@@ -197,6 +197,59 @@ class ResumeGrantPersistenceTests(unittest.TestCase):
         self.assertTrue(any("no matching grant is registered" in note
                             and "Check the id" in note for note in broker.notes))
 
+    def test_resume_preflight_names_the_failed_lookup_or_scope(self):
+        # #486 AC-8: an unapplied answer names why, and is never treated as applied.
+        asked, original = self.request()
+        grant = original.grant_for(asked)
+        self.save_decision("a", [self.prior_request(grant)])
+
+        missing = self.broker(answers={"command_missing": "cycle"}, task_id="522",
+                              resume_requests=grants.load_resume_requests(
+                                  self.root / "decisions", "owner/repo", "522"))
+        missing.prepare_answers("claude", "review")
+        self.assertTrue(any("command_missing" in note and "Failed lookup" in note
+                            and "task 522" in note for note in missing.notes), missing.notes)
+
+        # Foreign: the same id recorded for another work item never rebuilds here.
+        foreign = self.broker(answers={grant.id: "cycle"}, task_id="999",
+                              resume_requests=grants.load_resume_requests(
+                                  self.root / "decisions", "owner/repo", "999"))
+        foreign.prepare_answers("claude", "review")
+        self.assertTrue(any(grant.id in note and "another repository or work item" in note
+                            for note in foreign.notes), foreign.notes)
+        self.assertFalse(any(entry["operation"] == grant.operation
+                             for entry in foreign.command_entries("claude", "review")))
+
+        # Stale: the recorded scope no longer matches what the runtime offers now.
+        stale_record = {**self.prior_request(grant), "risks": "an older risk text"}
+        self.save_decision("a", [stale_record])
+        stale = self.broker(answers={grant.id: "cycle"}, task_id="522",
+                            resume_requests=grants.load_resume_requests(
+                                self.root / "decisions", "owner/repo", "522"))
+        stale.prepare_answers("claude", "review")
+        self.assertTrue(any(grant.id in note and "Failed scope" in note and "stale" in note
+                            for note in stale.notes), stale.notes)
+        self.assertFalse(any(entry["operation"] == grant.operation
+                             for entry in stale.command_entries("claude", "review")))
+
+    def test_repeated_resume_answer_keeps_its_scope(self):
+        asked, original = self.request()
+        grant = original.grant_for(asked)
+        self.save_decision("a", [self.prior_request(grant)])
+        requests = grants.load_resume_requests(self.root / "decisions", "owner/repo", "522")
+        for _ in range(2):
+            resumed = self.broker(answers={grant.id: "cycle"}, resume_requests=requests,
+                                  cycle_id="cycle-522", task_id="522")
+            resumed.prepare_answers("claude", "review")
+            self.assertFalse(any("cannot apply" in note for note in resumed.notes), resumed.notes)
+        # A repeated cycle answer stays bound to its cycle lineage, never
+        # widening to the repository or global store.
+        sources = {entry["repo"] for entry in self.store.list("owner/repo")
+                   if entry.get("operation") == grant.operation}
+        self.assertTrue(sources)
+        self.assertTrue(all(source.startswith("cycle:") for source in sources), sources)
+        self.assertEqual(1, len(sources))
+
     def test_compose_hash_drift_names_both_configuration_hashes(self):
         old_request, old_broker = self.request()
         old_grant = self.answer(old_request, old_broker)
