@@ -82,6 +82,24 @@ class ReducedGuaranteeConsentTests(unittest.TestCase):
                             for event in events))
         self.assertEqual(grant.id, reduced.grant_for(record, "linux", "review").id)
 
+    def test_resume_rederives_the_reduced_guarantee_grant_identity(self):
+        record = self.record()
+        grant = reduced.grant_for(record, "linux", "review")
+        request = grants.PermissionRequest(
+            grant, grant.scopes[0], "review", {"id": "Q-001"}).record()
+
+        valid = grants.ConsentBroker(
+            "owner/repo", platform="linux", answers={grant.id: grants.ALLOW_CYCLE},
+            resume_requests=[request])
+        self.assertEqual(grant.id, valid._resume_grant(grant.id).id)
+
+        forged_id = "forged-reduced-guarantee-id"
+        forged_request = {**request, "grant": forged_id}
+        forged = grants.ConsentBroker(
+            "owner/repo", platform="linux", answers={forged_id: grants.ALLOW_CYCLE},
+            resume_requests=[forged_request])
+        self.assertIsNone(forged._resume_grant(forged_id))
+
     def test_claude_user_settings_are_classified_and_managed_hooks_remain_a_limit(self):
         with tempfile.TemporaryDirectory() as root:
             config = Path(root) / "claude"

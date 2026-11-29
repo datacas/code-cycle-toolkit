@@ -1179,13 +1179,30 @@ class ConsentBroker:
                 effective = request.get("effective_scope")
                 risks = request.get("risks")
                 isolated = request.get("temporary_offered")
-                if not isinstance(effective, str) or not isinstance(risks, str) or not isinstance(isolated, bool):
+                setting = pattern.get("setting")
+                source = pattern.get("source")
+                layer = pattern.get("layer")
+                bound_executor = pattern.get("executor")
+                provenance = pattern.get("provenance")
+                guarantees = pattern.get("disabled_guarantees")
+                role = pattern.get("role")
+                if (not isinstance(effective, str) or not isinstance(risks, str)
+                        or not isinstance(isolated, bool) or not isinstance(setting, str)
+                        or not isinstance(source, str) or not isinstance(layer, str)
+                        or not isinstance(bound_executor, str) or bound_executor != executor
+                        or not isinstance(provenance, str)
+                        or not isinstance(guarantees, list)
+                        or not all(isinstance(item, str) for item in guarantees)
+                        or not isinstance(role, str) or request.get("role") != role):
                     continue
-                grant = SensitiveGrant(
-                    grant_id, str(pattern.get("setting") or "reduced guarantee"),
-                    "the effective configuration reduces a toolkit guarantee",
-                    (GrantScope(executor, platform, effective, risks, isolated),),
-                    operation=pattern)
+                from reduced_guarantees import binding, grant_for
+                record = binding(
+                    setting=setting, value=pattern.get("value"), source=source,
+                    layer=layer, executor=bound_executor, guarantees=guarantees,
+                    provenance=provenance)
+                grant = grant_for(record, platform, role)
+                if grant.id != grant_id or grant.operation != pattern:
+                    continue
             else:
                 grant = from_entry(entry)
             if grant is None or grant.id != grant_id:

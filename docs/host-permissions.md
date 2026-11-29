@@ -1100,7 +1100,8 @@ User-owned settings that disable the stage command hook, enable a `tool.check`
 plugin that can override it, or widen Claude's configured sandbox trigger a
 `reduced_guarantee_consent` question before dispatch. An unprovable Codex review
 clone triggers the same question. The warning names the effective setting or
-failed confinement probe, normalized source, configuration layer, executor,
+failed confinement probe, normalized source (repository settings use their
+repo-relative path so consent survives an isolated review clone), configuration layer, executor,
 disabled guarantees and configuration fingerprint. It lists force-push, base
 push, ref deletion and credential access among the operations the toolkit
 cannot guard after the guarantee is removed.

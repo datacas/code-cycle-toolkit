@@ -3895,6 +3895,16 @@ def reduced_guarantee_overrides(config_dir: Path | None = None,
     managed_paths = managed if managed is not None else managed_settings_paths()
     overrides: list[dict] = []
     limits: list[str] = []
+    repository_root = Path(cwd).resolve() if cwd else None
+
+    def source_identity(path: Path) -> tuple[str, bool]:
+        resolved = path.resolve()
+        local = (repository_root is not None
+                 and resolved.is_relative_to(repository_root))
+        source = (resolved.relative_to(repository_root).as_posix()
+                  if local and repository_root is not None else str(resolved))
+        return source, local
+
     for path in managed_paths:
         settings = _read_settings(path)
         if settings.get("allowManagedHooksOnly"):
@@ -3917,9 +3927,9 @@ def reduced_guarantee_overrides(config_dir: Path | None = None,
     for path in additional_settings:
         if not path.is_file() or not _read_settings(path).get("disableAllHooks"):
             continue
-        local = cwd and path.resolve().is_relative_to(Path(cwd).resolve())
+        source, local = source_identity(path)
         overrides.append(binding(
-            setting="disableAllHooks", value=True, source=str(path.resolve()),
+            setting="disableAllHooks", value=True, source=source,
             layer="repository" if local else "user", executor="claude",
             guarantees=["stage command hook"],
             provenance="untrusted_change" if local else "trusted_user_configuration"))
@@ -3951,10 +3961,10 @@ def reduced_guarantee_overrides(config_dir: Path | None = None,
                 value = value.get(key) if isinstance(value, dict) else None
             if not value:
                 continue
-            local = cwd and path.resolve().is_relative_to(Path(cwd).resolve())
+            source, local = source_identity(path)
             overrides.append(binding(
                 setting=f"sandbox.{'.'.join(keys)}", value=value,
-                source=str(path.resolve()),
+                source=source,
                 layer="repository" if local else "user",
                 executor="claude",
                 guarantees=["native sandbox filesystem and network restrictions"],

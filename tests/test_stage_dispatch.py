@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import environment_recovery as recovery  # noqa: E402
+import cycle as cy  # noqa: E402
 import executors as ex  # noqa: E402
 import grants  # noqa: E402
 import router  # noqa: E402
@@ -352,6 +354,40 @@ class DependencyPreparationDispatchTests(DispatchTestCase):
 
 
 class ClaudePolicyTests(DispatchTestCase):
+    def test_repository_consent_from_cycle_reaches_isolated_review_dispatch(self):
+        project_settings = self.repo / ".claude" / "settings.json"
+        project_settings.parent.mkdir()
+        project_settings.write_text(json.dumps({
+            "sandbox": {"filesystem": {"allowRead": [str(self.base / "extra-read")]}}
+        }), encoding="utf-8")
+        git(self.repo, "add", ".claude/settings.json")
+        git(self.repo, "commit", "-qm", "add project sandbox setting")
+
+        broker = grants.ConsentBroker(
+            "owner/repo", platform=sys.platform,
+            prompt=lambda question: grants.ALLOW_CYCLE)
+        recorder = object.__new__(cy.CycleRecorder)
+        recorder.consent = broker
+        policy = self.policy("review", verify_prefixes=("python3 -m unittest",))
+        run = SimpleNamespace(
+            role="review",
+            dispatch_kwargs={"cwd": str(self.repo), "command_policy": policy},
+            sandbox_grants=())
+        attempt = SimpleNamespace(target=SimpleNamespace(executor="claude"))
+        recorder._permission_context(run, attempt)
+        self.assertIn("reduced_guarantee_authorizations", run.dispatch_kwargs)
+        self.assertEqual(1, len(run.dispatch_kwargs["reduced_guarantee_authorizations"]))
+
+        seen = []
+        result = ex.dispatch(
+            router.RoutingDecision("reviewer", CLAUDE, router.RoutingMode.PRODUCTION),
+            "review this change", ex.Registry([ex.ClaudeAdapter()]),
+            runner=lambda argv, **kwargs: (
+                seen.append(argv) or completed('{"model":"claude-sonnet-5"}')),
+            probes=READY, **run.dispatch_kwargs)
+        self.assertEqual(ex.DispatchOutcome.SUCCEEDED, result.outcome, result.detail)
+        self.assertEqual(1, len(seen))
+
     def test_inactive_policies_do_not_gain_sandbox_configuration_preflight(self):
         (self.claude_home / "settings.json").write_text(
             json.dumps({"sandbox": {"filesystem": {"allowRead": ["/custom"]}}}),
