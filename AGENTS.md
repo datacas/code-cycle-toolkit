@@ -51,6 +51,8 @@ Acceptance rule: if an operation works when requested directly from the same age
 - A change that alters visible behaviour, a command, a stored schema or a configuration key updates the page in `docs/` that owns that concept in the same pull request. `README.md` only changes when a skill or an entry point is added or removed; otherwise it links.
 - A review treats a visible change without its `docs/` page as a finding.
 - Before closing a work item, check whether its behaviour is already documented, and say so in the pull request description.
+- Every work item, whatever its type, reviews the documentation it may affect before it is closed: the owning `docs/` page, `docs/README.md`, and the documentation GitHub shows (`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `SECURITY.md`, issue and pull-request templates, skill `SKILL.md` files). Update what the change makes stale or incomplete, add what is new, and remove what no longer exists.
+- The pull request description lists the documentation reviewed and states either what was updated or why nothing needed to change. A review treats a missing documentation review as a finding.
 
 ## Issue planning
 
