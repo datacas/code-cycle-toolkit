@@ -860,7 +860,9 @@ class StageDispatch:
                 {dispatched} if isinstance(dispatched, str) else set())
         if (recover and self.state.pending_recovery is None and tampered is None and reported.status is None
                 and result is not None and not result.asynchronous
-                and result.error_code in {"unreadable_result", "no_error_report"}
+                and result.error_code in ({"unreadable_result", "no_error_report"} | (
+                    {"environment_restricted", "permission_required"}
+                    if role in {"review", "rereview"} else set()))
                 and self.code_host == "github" and not self.local_only):
             attempt_id = result.artifacts.get("dispatch_attempt_id")
             try:
@@ -890,13 +892,15 @@ class StageDispatch:
                     return reported, self.stop(f"{role} recovery rejected: {error}", "BLOCKED",
                                           reported=reported,
                                           stop_reason=error.stop_reason or "stage_not_completed")
-                return reported, self.stop(f"{role} recovery rejected: {error}", reported=reported)
+                return reported, self.stop(
+                    f"{role} recovery rejected: {error}", reported=reported,
+                    stop_reason="no_progress" if "exactly one attributable" in str(error)
+                    else "stage_not_completed", refusals_are_warnings=True)
             self.state.pending_recovery = receipt
             self.report.stage_details[-1].status = "recovered_pending_verification"
             if role in {"review", "rereview"}:
                 self.state.review_attempts = {receipt["attempt_id"]}
-                return self.advance(role, "Obtain a structured verdict for the recovered review.",
-                               change_request_id=receipt["change_request_id"], recover=False)
+                return self.recover_review(receipt)
             if role == "resolve":
                 self.history.append(self.api.RunStatuses(self.api.RESOLUTION_RUN, {
                     item["id"]: item["status"] for item in receipt.get("finding_outcomes", [])}))
