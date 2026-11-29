@@ -364,6 +364,9 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         """Close the cycle. `refusals_are_warnings` is for a stop whose cause is a
         valid stage result: the commands the stage had refused are then listed as
         warnings, never as part of why the cycle stopped."""
+        if (self.report.stage_details and self.report.stage_details[-1].status
+                == "recovered_pending_verification"):
+            refusals_are_warnings = True
         if status == self.api.APPROVED_END:
             barrier = self.verification_barrier()
             if barrier is not None:
