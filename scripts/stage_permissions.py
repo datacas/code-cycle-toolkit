@@ -1243,12 +1243,14 @@ def inside_tool_results(path: str, policy: Any) -> bool:
 
 
 #: Directories created once per dispatch or per session: a review clone, a
-#: dispatch's `$TMPDIR`, and a Claude session's tool-results directory. A
-#: literal path under one of them can never occur again (#439 AC-14). One
-#: path component at a time, with no leading repetition: linear in the text.
+#: dispatch's `$TMPDIR`, a dispatch's diff evidence directory and a Claude
+#: session's tool-results directory. A literal path under one of them can
+#: never occur again (#439 AC-14, #486). One path component at a time, with
+#: no leading repetition: linear in the text.
 _UNIQUE_COMPONENT = r"[^\s\"'<>|&;()/:,=\[\]{}]+"
 _DISPATCH_UNIQUE_PATH = re.compile(
     r"(?:^|(?<=[/\s\"'=:,\[{]))(?:code-cycle-(?:tmp|review)-[A-Za-z0-9_]+"
+    r"|evidence/diff-[A-Za-z0-9_]+"
     r"|\.claude/projects/" + _UNIQUE_COMPONENT + "/" + _UNIQUE_COMPONENT + "/tool-results)"
     r"(?=$|[/\s\"'<>|&;:,\]})=])")
 

@@ -220,6 +220,44 @@ class ReadParityTests(unittest.TestCase):
                     with self.subTest(role=role, command=wrapper + command):
                         self.assertFalse(sp.check(wrapper + command, policy, cwd=str(ROOT)).allowed)
 
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_simple_reads_of_own_stage_artefacts_need_no_consent(self):
+        # #486 AC-7: the runtime, never the agent, names the stage's own
+        # tool-results directory (Claude) and its per-dispatch $TMPDIR, where
+        # background task output lives (Claude and Codex share the table).
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            results = root / "projects" / "project" / "session-1" / "tool-results"
+            results.mkdir(parents=True)
+            (results / "saved.txt").write_text("saved output\n")
+            other = root / "projects" / "project" / "session-2" / "tool-results"
+            other.mkdir(parents=True)
+            (other / "saved.txt").write_text("another session\n")
+            dispatch = root / "code-cycle-tmp-current"
+            tasks = dispatch / "claude-1000" / "project" / "session-1" / "tasks"
+            tasks.mkdir(parents=True)
+            (tasks / "run.output").write_text("Ran 3 tests\n")
+            work = root / "work"
+            work.mkdir()
+            saved, output = results / "saved.txt", tasks / "run.output"
+            for executor, tool_results in (("claude", str(results)), ("codex", None)):
+                for role in ("implement", "resolve", "review", "rereview"):
+                    policy = sp.StagePolicy(role=role, tmpdir=str(dispatch), rtk=True,
+                                            tool_results=tool_results)
+                    simple = [f"tail -n 20 {output}", f"wc -l {output}",
+                              f"tail -n 20 {output} | grep Ran"]
+                    if tool_results:
+                        simple += [f"cat {saved}", f"head -n 5 {saved}", f"cat {saved} | head"]
+                    complex_forms = [f"cat '{saved}'", f"cat {results}/*.txt",
+                                     f"python3 -I -c 'print(1)' {output}",
+                                     f"timeout 240 tail -f {output}", f"cat {other / 'saved.txt'}"]
+                    for command in simple:
+                        with self.subTest(executor=executor, role=role, command=command):
+                            self.assertTrue(sp.check(command, policy, cwd=str(work)).allowed)
+                    for command in complex_forms:
+                        with self.subTest(executor=executor, role=role, command=command):
+                            self.assertFalse(sp.check(command, policy, cwd=str(work)).allowed)
+
     @unittest.skipIf(os.name == "nt", "POSIX Bash argv comparison")
     def test_keyword_assignments_and_path_programs_keep_consent(self):
         # An inherited SHELLOPTS=keyword (set -k) moves NAME=value words into the
