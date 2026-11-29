@@ -792,6 +792,61 @@ for example by disabling that server or plugin for cycle runs. Any agent that
 runs code from the change under review can be steered by that code. The table
 is not a sandbox against hostile code, and nothing here makes it one.
 
+### Inherited MCP tools (#486)
+
+The toolkit neither hides nor pre-approves the MCP tools a stage inherits from
+the user's configuration (see
+[Agent capability parity](#agent-capability-parity)). A code-executing MCP tool
+the user authorized, such as `mcp__…__ctx_execute`, runs outside the command
+hook: the hook never sees the code it runs, so its operations are not presented
+as supervised by the toolkit.
+
+When `claude -p` denies an inherited tool it does not pre-approve, the denial is
+a host limit. The runtime records it as a refusal with the component
+`claude_permission`, the stage uses a permitted alternative, and the denial
+never invalidates evidence already obtained. It stops progress only when it
+prevents an indispensable operation with no valid alternative, and then it is
+reported as that host limit. A review that already published a valid receipt
+for the current head is recovered from it and continues to the CI gate
+([Review verdicts recovered from a receipt](review-cycle.md#review-verdicts-recovered-from-a-receipt-486)).
+
+### Own stage artefacts and dispatch-unique paths (#486)
+
+A simple read (`cat`, `head`, `tail`, `wc`, a native `Read`, or a pipeline that
+satisfies [#524](#ordinary-inspection-without-consent-524)) of a stage's own
+host artefacts runs without toolkit consent: its tool-result files under the
+current Claude session's `tool-results` directory, and its background task
+output under the dispatch's `$TMPDIR`. "Own" comes from the runtime and the
+host's hook event, never from the agent's claim; symlinks are resolved and
+another session's directory is never this one. Quoted, expanded, glob,
+interpreter and other complex forms keep their #524 consent.
+
+A path that only one dispatch can produce, such as a review clone, a
+dispatch's `$TMPDIR`, its diff evidence directory
+(`…/evidence/diff-<random>/accumulated.diff`) or a session's tool-results
+directory, is never offered as a repository or forever grant: such a grant
+could never match again. The question offers this cycle or a pattern grant.
+A Claude host-layer refusal of such a read, which the toolkit does not decide,
+is recorded as a host limit; after a valid receipt it never repeats the review.
+
+### Resume answers that cannot apply
+
+A `--grant command_<id>=<answer>` is applied before the resumed operation when
+the work item's decision record still holds that request. When it cannot apply,
+the preflight note names which lookup failed, and the answer is never treated
+as applied:
+
+- `Failed lookup`: no permission request with that id is recorded for this
+  repository and work item; the id is missing or belongs to another one;
+- `Failed scope`: the recorded request no longer rebuilds that id with the same
+  scope and risks; the decision is stale;
+- `no scope for <executor>/<platform>`: the grant was asked for another
+  executor or platform.
+
+Omit the answer and rerun: the next refusal records the current id, and
+`cycle_journal.py permissions` lists the decisions in force. A repeated resume
+with the same answer keeps its recorded scope and never widens it.
+
 ## Reviewers verify in a confined clone
 
 Review and rereview never get commit, push or a change-request write beyond
