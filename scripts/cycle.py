@@ -1689,7 +1689,7 @@ class CycleRecorder:
             attempt.after = after
             # Local commits since the start count as the stage's own only with
             # a complete checkpoint of the state they lead to (#525).
-            advanced = (attempt.checkpoint is not None
+            advanced = (attempt.checkpoint is not None and run.recovery_root is not None
                         and attempt.checkpoint["status"] == "complete"
                         and before is not None and after is not None
                         and before.get("workspace") and after.get("workspace")

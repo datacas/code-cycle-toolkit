@@ -156,6 +156,8 @@
       "test_native_prerequisites",
       "test_profile_config",
       "test_quota_resume",
+      "test_quota_handoff",
+      "test_recovery_checkpoints",
       "test_publication",
       "test_publication_audit",
       "test_precheck_causes",
