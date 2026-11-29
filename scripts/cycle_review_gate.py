@@ -5,7 +5,54 @@ if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, ci_gate
 from review_contract import RUNTIME_PROVENANCE
 
+PENDING_AUDIT = ("receipt recovery has a pending required security audit; "
+                 "resume the audit obligation")
+
 class ReviewGate:
+    def recover_review(self: Any, receipt: dict):
+        """Recover a verdict, never manufacture verification from a receipt."""
+        role, head = receipt["stage"], receipt["head_sha"]
+        reported = self.api.Reported(present=True, status=receipt["status"], payload={
+            "status": receipt["status"], "change_request_id": receipt["change_request_id"],
+            "head_sha": head, "reviewed_head_sha": head, "blocking_findings": [],
+            "findings": [], "verified_findings": [], "new_findings": [],
+            "recovered_from_receipt": receipt["attempt_id"],
+        })
+        problem = self.receipt_problem(role, head, {receipt["attempt_id"]})
+        if problem is None:
+            try:
+                comments = self.remote.comments(self.repo_id, receipt["change_request_id"])
+                published = self.api.recover_comment_history(
+                    comments, trusted_authors=self.trusted_authors)
+                if any(finding.status == "open" and finding.blocks_approval
+                       for finding in published.findings):
+                    problem = "published findings still block approval"
+                claims = {item["id"]: item["status"]
+                          for item in receipt.get("finding_outcomes", [])}
+                if any(finding.id in claims and claims[finding.id] != finding.status
+                       for finding in published.findings):
+                    problem = "receipt outcomes contradict published findings"
+            except (self.api.CycleDriverError, self.api.ContractError) as error:
+                problem = str(error)
+        if problem is not None:
+            return reported, self.stop(
+                f"receipt recovery cannot establish a clean review: {problem}",
+                reported=reported, stop_reason="no_progress", refusals_are_warnings=True)
+        self.state.pending_recovery = None
+        self.report.note(f"  recovery   recovered {role} verdict for {head}; "
+                         "verification evidence remains separate; no review dispatched")
+        if self.security_audit_pending():
+            return reported, self.stop(PENDING_AUDIT, reported=reported,
+                                       stop_reason="verification_unverified",
+                                       refusals_are_warnings=True)
+        return reported, None
+
+    def security_audit_pending(self: Any) -> bool:
+        """A receipt carries no audit evidence, so a required audit stays open."""
+        security = self.execution_plan.stage("security")
+        return bool(self.plan_managed and security.selected
+                    and security.state.value != "completed")
+
     def pull_number(self: Any) -> str | None:
         return self.api._pull_number(self.state.change_request_id)
 
@@ -232,6 +279,10 @@ class ReviewGate:
                                                     self.ci_policy)]
         latest_review = completed_reviews[-1] if completed_reviews else None
         if latest_review is not None and latest_review["head_sha"] == pull.head_sha:
+            if (latest_review["status"] in self.api.CLEAN_REVIEW_STATUSES
+                    and self.security_audit_pending()):
+                return None, self.stop(PENDING_AUDIT, stop_reason="verification_unverified",
+                                       refusals_are_warnings=True)
             clean_is_latest = (
                 self.parallel
                 and latest is latest_review

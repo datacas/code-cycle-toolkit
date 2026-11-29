@@ -87,6 +87,7 @@ class StageRecoveryTests(RunCycleTestCase):
 
         self_outer = self
         kwargs.setdefault("ci_checks", Checks())
+        kwargs.setdefault("change_bases", ("HEAD",))
         return self.run_cycle(Worker("codex", coder), Worker("claude", reviewer or (
             lambda task: block("APPROVED", head_sha=self.head, verified_findings=[]))),
             cwd=str(self.checkout), code_host="github", trusted_authors=("trusted",), **kwargs)
@@ -129,7 +130,7 @@ class StageRecoveryTests(RunCycleTestCase):
         self.assertEqual(2, len(prompts))
         self.assertIn("survived a claimed fix", prompts[1])
 
-    def test_recovered_review_is_redispatched_once(self):
+    def test_recovered_review_is_not_redispatched(self):
         calls = []
         def review(task):
             calls.append(task)
@@ -138,9 +139,8 @@ class StageRecoveryTests(RunCycleTestCase):
             return block("APPROVED", head_sha=self.head)
         with mock.patch.object(rc, "synchronize_worktree", return_value=None) as sync:
             report = self.execute(lambda task: block("IMPLEMENTED"), review)
-        self.assertEqual(rc.APPROVED_END, report.status)
-        self.assertEqual(2, len(calls))
-        self.assertIn("Obtain a structured verdict", calls[1])
+        self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
+        self.assertEqual(1, len(calls))
         sync.assert_called_once_with("4", str(self.checkout), target_head=self.head)
 
     def test_recovery_sync_failure_keeps_its_blocked_stop_reason(self):
@@ -155,7 +155,7 @@ class StageRecoveryTests(RunCycleTestCase):
         self.assertEqual("worktree_dirty", report.stop_reason)
         self.assertEqual(1, len(calls))
 
-    def test_the_verdict_retry_of_a_recovered_review_expects_no_publication(self):
+    def test_recovery_creates_no_verdict_retry_or_publication(self):
         calls = []
         def review(task):
             calls.append(task)
@@ -163,13 +163,9 @@ class StageRecoveryTests(RunCycleTestCase):
                 return self.publish(task, "review", status="APPROVED")
             return block("APPROVED", head_sha=self.head)
         self.execute(lambda task: block("IMPLEMENTED"), review)
-        retry = re.search(r"Runtime attempt_id: ([^. ]+)\.", calls[1]).group(1)
-        history = rc.CycleHistoryStore(self.store.path)
-        self.assertIsNone(history.publication(retry))
-        self.assertNotIn(retry, [item["attempt_id"] for item in
-                                 history.pending_publications("owner/api", "4", "review")])
+        self.assertEqual(1, len(calls))
 
-    def test_recovered_rereview_is_redispatched_once(self):
+    def test_recovered_changes_requested_stops_without_relaunch(self):
         calls = []
         def review(task):
             calls.append(task)
@@ -178,17 +174,94 @@ class StageRecoveryTests(RunCycleTestCase):
             return block("APPROVED", head_sha=self.head)
         report = self.execute(lambda task: block("RESOLVED"), review,
                               start_from="rereview", change_request_id="4")
-        self.assertEqual(rc.APPROVED_END, report.status)
-        self.assertEqual(2, len(calls))
+        self.assertEqual(rc.UNRESOLVED_END, report.status)
+        self.assertEqual("no_progress", report.stop_reason)
+        self.assertEqual(1, len(calls))
 
-    def test_unstructured_verifier_cannot_recover_again_or_approve(self):
+    def test_clean_unstructured_review_needs_no_verdict_retry(self):
         calls = []
         def review(task):
             calls.append(task)
             return self.publish(task, "review", status="APPROVED")
         report = self.execute(lambda task: block("IMPLEMENTED"), review)
-        self.assertEqual(rc.UNRESOLVED_END, report.status)
-        self.assertEqual(2, len(calls))
+        self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
+        self.assertEqual(1, len(calls))
+
+    def test_two_clean_receipts_stop_with_named_no_progress(self):
+        calls = []
+        def review(task):
+            calls.append(task)
+            self.publish(task, "review", status="APPROVED")
+            return self.publish(task, "review", status="APPROVED")
+        report = self.execute(lambda task: block("IMPLEMENTED"), review)
+        self.assertEqual("no_progress", report.stop_reason)
+        self.assertEqual(1, len(calls))
+
+    def test_receipt_recovery_with_pending_security_never_approves(self):
+        from unittest.mock import patch
+        from cycle_review_gate import ReviewGate
+        # Exercise the real process recovery first; only the required security
+        # obligation is injected at the recovery boundary.
+        original = ReviewGate.recover_review
+        calls = []
+        from plan_service import require_security
+        def required_plan(session, receipt):
+            session.plan_managed = True
+            session.execution_plan = require_security(session.execution_plan, "fixture requires audit")
+            return original(session, receipt)
+        def review(task):
+            calls.append(task)
+            return self.publish(task, "review", status="APPROVED")
+        with patch.object(ReviewGate, "recover_review", required_plan):
+            report = self.execute(lambda task: block("IMPLEMENTED"), review)
+        self.assertNotEqual(rc.APPROVED_END, report.status)
+        self.assertEqual("verification_unverified", report.stop_reason)
+        self.assertIn("security audit", report.stopped_because)
+        self.assertEqual(1, len(calls))
+
+    def test_host_denial_after_a_clean_receipt_reaches_the_ci_gate(self):
+        # #486 AC-3/AC-6: a host refusal of an inherited MCP tool, or of a read
+        # on a path unique to this dispatch, never discards a valid receipt nor
+        # relaunches the review; the denial is recorded as a host limit.
+        import executors as ex
+        import cycle_journal as cj
+        refusals = {
+            "mcp": {"tool_name": "mcp__plugin_context-mode_context-mode__ctx_execute_file",
+                    "tool_input": {"path": "report.json"}, "tool_use_id": "denied-1"},
+            "dispatch_unique": {"tool_name": "Bash", "tool_input": {"command": (
+                "timeout 240 tail -f /tmp/code-cycle-tmp-abc123/claude-1000/p/s/tasks/t.output"
+                " | grep -m1 Ran")}, "tool_use_id": "denied-2"},
+        }
+        outer = self
+        for name, refusal in refusals.items():
+            with self.subTest(refusal=name):
+                self.comments.clear()
+                self.save()
+                calls = []
+                artifacts = ex.ClaudeAdapter().extra_artifacts(json.dumps(
+                    {"type": "result", "permission_denials": [refusal]}))
+
+                class Refused(Worker):
+                    def dispatch(self, target, task, **kw):
+                        result = super().dispatch(target, task, **kw)
+                        result.artifacts.update(artifacts)
+                        return result
+
+                def review(task):
+                    calls.append(task)
+                    return outer.publish(task, "review", status="APPROVED")
+                report = self.run_cycle(
+                    Worker("codex", lambda task: block("IMPLEMENTED")), Refused("claude", review),
+                    cwd=str(self.checkout), code_host="github", trusted_authors=("trusted",),
+                    change_bases=("HEAD",), ci_checks=type("Checks", (), {"pull": lambda _s, *_a:
+                        rc.ci_gate.PullState("OPEN", outer.head, "main", "task-174", True, "clean")})())
+                self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
+                self.assertEqual(1, len(calls))
+                self.assertNotIn("claude_permission", report.stopped_because or "")
+                rows = cj.events(self.store.path, "owner/api")
+                denied = [row for row in rows if row["kind"] == "refusal"
+                          and row["component"] == "claude_permission"]
+                self.assertTrue(denied, [row["kind"] for row in rows])
 
     def test_scope_and_blocked_rejections(self):
         for field, value in (("head_sha", "f" * 40), ("attempt_id", "attempt-other"),

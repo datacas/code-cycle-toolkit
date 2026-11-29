@@ -1530,8 +1530,12 @@ class ConsentVariantsTests(unittest.TestCase):
             unique = (f"cat {files['22222222-bbbb']}",
                       "cat /tmp/code-cycle-tmp-old123/claude-1000/report.md",
                       "ls /tmp/code-cycle-review-zz9/scripts/",
-                      "python3 -c 'print(1)' /tmp/code-cycle-tmp-old123/x")
-            ordinary = ("cat /outside/api/contract.json", "ls /srv/shared/data/")
+                      "python3 -c 'print(1)' /tmp/code-cycle-tmp-old123/x",
+                      # #486: each review dispatch writes its diff to a new
+                      # evidence directory, so a stored grant never matched.
+                      "wc -l /srv/u/.config/code-cycle-toolkit/evidence/diff-oej1rqvw/accumulated.diff")
+            ordinary = ("cat /outside/api/contract.json", "ls /srv/shared/data/",
+                        "cat /srv/u/evidence/diffs/accumulated.diff")
             for role in ("resolve", "rereview"):
                 policy = replace(sp.StagePolicy(role, tmpdir=str(current)),
                                  tool_results=str(files["11111111-aaaa"].parent))

@@ -432,13 +432,40 @@ to review; recovered resolution, including a comment-only resolution without a
 push, advances to rereview. The verifier must execute the verification, report
 the recovered head, and explicitly confirm or reopen every claimed finding ID.
 Reopened findings invalidate those claims and feed the ordinary survivals ladder
-and resolution limit. A recovered review or rereview is dispatched once more
-for a structured verdict; another missing result stops it. Under the `parallel`
-CI policy a receipt reporting `REVIEW_PASSED_AWAITING_CI` is a completed review
-claim too, and the CI gate still decides approval. Recovery itself
-never records `APPROVED` or reaches `READY_FOR_MANUAL_MERGE`. Only the subsequent
-structured verifier result can do that. Other code hosts keep their existing
-missing-result stop until a provider-specific evidence reader is available.
+and resolution limit. Other code hosts keep their existing missing-result stop
+until a provider-specific evidence reader is available.
+
+### Review verdicts recovered from a receipt (#486)
+
+A review or rereview is never dispatched again for the same head only to obtain
+a structured verdict. When its result is unreadable (`unreadable_result`,
+`no_error_report`), or the stage ends on a permission stop
+(`environment_restricted`, `permission_required`) after it published its
+receipt, the runtime recovers the verdict from that receipt and continues to the
+CI gate. Recovering the verdict is not recovering its verification evidence, so
+a receipt-recovered review keeps the guarantees of the
+[manual-rereview gate](#manual-rereview) and its real provenance:
+
+- the receipt is valid, trusted and attributable to the stage's attempt, and
+  matches the repository, the change request and the current head, with nothing
+  published after it that invalidates it;
+- its status completes the stage under the cycle's CI policy, no published
+  finding is open and blocking, and its `finding_outcomes` do not contradict
+  the published findings;
+- evidence already present is kept; what a receipt cannot establish stays
+  `not_verified`. A receipt carries no checks and no `security_audit_ran`, so a
+  plan that requires a security audit stops as `verification_unverified` with
+  `receipt recovery has a pending required security audit; resume the audit
+  obligation`, and never reaches `READY_FOR_MANUAL_MERGE`;
+- when any of these fails, or several receipts make the attempt ambiguous, the
+  cycle stops as `no_progress` and names the cause
+  (`receipt recovery cannot establish a clean review: …`). It never relaunches
+  the review.
+
+A permission refusal of that stage is listed as a warning, never as the cause of
+the recovery stop. Under the `parallel` CI policy a receipt reporting
+`REVIEW_PASSED_AWAITING_CI` is a completed review claim, and the CI gate still
+decides approval: recovery itself never records `APPROVED`.
 
 ## Security triage
 
