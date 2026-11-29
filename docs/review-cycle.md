@@ -207,6 +207,15 @@ completed and does not seed the guard. When the local
 verification barrier still has pending checks, its ordering and observability
 remain the separate concern tracked by #399.
 
+**Interrupted writing stages:** an implement or resolve stage records a
+[recovery checkpoint](recovery-checkpoints.md) of its worktree before it edits
+and again when it is interrupted or runs out of quota. A quota stop hands the
+same worktree to the configured fallback once, from a complete checkpoint, as
+[routing](routing.md#quota-handoff-in-a-writing-stage) describes. A checkpoint,
+a handoff or an operator adoption is provenance only: the work it carries is
+reviewed, rereviewed and checked exactly like any other change, and none of
+them approves anything or skips a required check.
+
 ### The CI gate
 
 `scripts/ci_gate.py` is the cycle's only wait on checks. `run_cycle.py` calls it after a clean review, and both orchestrators run its command line. No stage and no model polls: the implementation and the reviews read the checks once and return.

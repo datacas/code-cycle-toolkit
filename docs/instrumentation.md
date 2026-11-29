@@ -716,7 +716,11 @@ completion is unverified; generic CI success cannot clear it), `worktree_dirty`,
 `worktree_diverged`. The last two stop before changing files when a dirty tree
 or non-fast-forward prevents syncing an open pull request head. A closing row from an earlier version has none, and
 `cc-stats` reads it as unknown. A stage row's `reroute_reason` may then be
-`permission_required` or `permission_answered`.
+`permission_required` or `permission_answered`, or, for a quota stop of a
+writing stage (#503), `checkpoint_handoff` (handed to the fallback from a
+complete recovery checkpoint) or `checkpoint_incomplete` (the checkpoint had
+to exclude or could not represent relevant content, so the stage stopped); see
+[recovery checkpoints](recovery-checkpoints.md).
 
 Each dispatch row that reached an executor carries `duration_ms`, the executor
 call's wall time from a monotonic clock. An attempt refused before an executor
