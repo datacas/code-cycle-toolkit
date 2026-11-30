@@ -227,6 +227,14 @@ filesystem and credential isolation; no command table is added to Codex.
 An executor refusal is attributed to `claude_permission`, with
 `--allowedTools` and `permissions.allow/deny` (including managed settings) in
 the reason and journal. A toolkit grant cannot override those settings.
+A refusal by the stage hook is attributed to `toolkit_hook` and journaled by
+the hook as `hook_bash` or `hook_edit`. Claude also lists a hook's `deny` in
+its final `permission_denials`; an entry whose call the hook answered is the
+same refusal, so it is not recorded again as `claude_permission` (#550). Only
+the hook's record carries the rule, the operation and, for `gh pr edit`, the
+intent that the runtime needs to judge a stage that published and then
+reported `BLOCKED`. [Native parity runs](native-parity-runs.md#550-which-layer-refuses-a-dispatched-claude-stage)
+shows which layer refuses each reported form.
 Auxiliary refusals after completed stages and observed successful retries stay
 in the refusal log but do not create unanswered decisions. Required checks and
 unresolved essential operations keep their existing decision path.
@@ -244,7 +252,7 @@ fall back to `git grep` or `grep`. See [project choices and preparation](depende
 | every stage | `git status`, `diff`, `log`, `rev-parse`, `show`, `branch --show-current`; `gh issue view`, `pr view`, `pr checks`, `auth status`, `repo view`; `gh api user --jq .login`; `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `jq` | — |
 | `issue_review` | `gh issue list`, `gh pr list`, `gh search issues\|prs`; `git merge-base`, `ls-files`, `grep`, `blame` | none |
 | `review`, `rereview` | `gh pr diff`, `git merge-base`, `ls-files`, `grep`, `blame`; `git fetch origin` only when the workspace has an `origin` remote (Claude's review clones have none) | `gh pr comment` and `gh pr review --comment` on the cycle's change request |
-| `implement` | as review, plus `git worktree list`, `gh pr list`, `gh run view\|list` | `git add`, `commit`, `push`, `fetch`, `checkout`, `switch`, `pull`, `rm`, `mv`; `gh pr create`, `gh pr edit` and `gh pr comment` on the branch's change request; `gh issue comment` on the work item |
+| `implement` | as review, plus `git worktree list`, `gh pr list`, `gh run view\|list` | `git add`, `commit`, `push`, `fetch`, `checkout`, `switch`, `pull`, `rm`, `mv`; `gh pr create`, `gh pr edit` and `gh pr comment` on the branch's change request, named by no argument or, before the cycle records it, by the number GitHub reports as this repository's open pull request for the checkout's branch (#550); `gh issue comment` on the work item |
 | `resolve` | as implement; literal `gh api repos/<configured-owner>/<configured-repo>/check-runs/<numeric-id>/annotations` with only `--jq` and `--paginate` | as implement without `gh pr create`/`edit`; and exactly three `gh api graphql` calls for review threads |
 
 In resolve, `gh run view` requires a numeric run ID. Every `--job`/`-j`
@@ -809,6 +817,10 @@ prevents an indispensable operation with no valid alternative, and then it is
 reported as that host limit. A review that already published a valid receipt
 for the current head is recovered from it and continues to the CI gate
 ([Review verdicts recovered from a receipt](review-cycle.md#review-verdicts-recovered-from-a-receipt-486)).
+An implement or resolve stage that published and then reported `BLOCKED` is
+judged with the denial among its other refusals, as an auxiliary host limit:
+the published state the runtime verifies decides whether it completes (#550).
+The denial is never a consent question.
 
 ### Own stage artefacts and dispatch-unique paths (#486)
 
