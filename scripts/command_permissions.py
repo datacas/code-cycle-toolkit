@@ -13,7 +13,7 @@ from grants import (COMMAND_OPTIONS, SensitiveGrant, identifier, make_grant, mak
                     ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY, denial_context, granted_context)
 from stage_permissions import (operation, matching_answer, protected_reason, credential_reason, parse_command,
                                consent_role, split_environment, same_operation, configured_check_id,
-                               TOOL_RESULT_OUTPUT, is_session_tool_results)
+                               TOOL_RESULT_OUTPUT, is_session_tool_results, MCP_TOOL_PREFIX)
 
 
 #: Top-level keys only the runtime writes into a stage's result, after the agent
@@ -621,6 +621,11 @@ def classify_denial(record: dict[str, Any], payload: dict[str, Any] | None, *,
         return ESSENTIAL_PERMISSION, "the refused command is a mandatory check"
     if record.get("inspection") is True:
         return AUXILIARY_DENIAL, "the command only inspects JSON/argv data"
+    if str(record["tool"]).startswith(MCP_TOOL_PREFIX):
+        # The host refused a tool the stage inherited (#486, #550): a host
+        # limit, recorded as such. The call never ran, and the published state
+        # the runtime verifies, not the tool, decides whether the work is done.
+        return AUXILIARY_DENIAL, "the host refused an inherited MCP tool; recorded as a host limit"
     if record["tool"] != "Bash":
         target = record.get("target")
         tmpdir = record.get("tmpdir")

@@ -145,6 +145,9 @@ THREAD_MUTATIONS = {
 
 #: In every denial reason, so the runtime can tell this hook's denials apart.
 HOOK_DENIAL_MARKER = "stage policy denied this command"
+#: How Claude Code names a tool an MCP server provides. The stage inherits
+#: these from the host; the toolkit neither hides nor pre-approves them (#486).
+MCP_TOOL_PREFIX = "mcp__"
 #: The fixed Bash timeout of a dispatched Claude `-p` stage, in milliseconds
 #: (10 minutes). Claude Code reads it from the `env` of the dispatch settings.
 CLAUDE_VERIFICATION_TIMEOUT_MS = 600_000
@@ -3144,9 +3147,11 @@ def _check_gh(args: list[str], policy: StagePolicy, *, cwd: str | None, run,
     if spec.scope == "pr":
         expected = policy.pr_number
         if expected is None:
-            # Before the change request exists (an implementation opens it),
-            # only the current branch's own one may be named, by naming none.
-            if positional:
+            # Before the cycle records a change request (an implementation
+            # opens it), only the current branch's own one may be targeted:
+            # by naming none, or by naming the number GitHub reports as this
+            # branch's open pull request in this repository (#550).
+            if positional and not _branch_pull_request(positional[0], policy, cwd=cwd, run=run):
                 raise PolicyError(f"gh {' '.join(key)} may target only the current branch's "
                                   "change request until this cycle has one")
         elif not positional or _number(positional[0], ("/pull/", "#")) != expected:
@@ -3174,6 +3179,36 @@ def lookup_github_field(path: str, jq: str, *, cwd: str | None = None,
 
 #: Indirection for tests; the hook always performs the real lookup.
 GITHUB_FIELD = lookup_github_field
+
+
+def _branch_pull_request(reference: str, policy: StagePolicy, *, cwd: str | None,
+                         run=subprocess.run) -> bool:
+    """Whether `reference` is the open pull request of the checkout's branch (#550).
+
+    `gh pr edit` and `gh pr comment` with no argument already target that pull
+    request; naming its number reaches the same one and nothing else. Both
+    facts are read at the moment of the call, from the configured repository
+    and the checkout, and any doubt keeps the refusal (fail closed).
+    """
+    number = _number(reference, ("/pull/", "#"))
+    if (number is None or not number.isdigit() or not policy.repo
+            or not _SAFE_REPOSITORY.fullmatch(policy.repo)):
+        return False
+    try:
+        branch = run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True,
+                     text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    current = (branch.stdout or "").strip() if branch.returncode == 0 else ""
+    if not current:
+        return False
+    found = GITHUB_FIELD(f"repos/{policy.repo}/pulls/{number}",
+                         '[.state, .head.repo.full_name, .head.ref] | join(" ")', cwd=cwd, run=run)
+    if found is None:
+        return False
+    state, _, rest = found.partition(" ")
+    repository, _, ref = rest.partition(" ")
+    return state == "open" and repository.lower() == policy.repo.lower() and ref == current
 
 
 def _checked_repository(policy: StagePolicy) -> str:
