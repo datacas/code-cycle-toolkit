@@ -28,20 +28,20 @@ code_cycle:
       fallback: "claude:anthropic/claude-sonnet-5-5 high"
 
     deep_coder:
-      primary: "codex:openai/gpt-6.1-sol medium"
-      fallback: "claude:anthropic/claude-opus-5-5 high"
+      primary: "codex:openai/gpt-6.2-sol medium"
+      fallback: "claude:anthropic/claude-fable-5-2 medium"
 
     reviewer:
       primary: "claude:anthropic/claude-sonnet-5-5 high"
       fallback: "codex:openai/gpt-6-luna high"
 
     senior_reviewer:
-      primary: "claude:anthropic/claude-opus-5-5 high"
-      fallback: "codex:openai/gpt-6.1-sol medium"
+      primary: "claude:anthropic/claude-fable-5-2 medium"
+      fallback: "codex:openai/gpt-6.2-astra medium"
 
     security:
-      primary: "claude:anthropic/claude-opus-5-5 high"
-      fallback: "codex:openai/gpt-6.1-sol high"
+      primary: "claude:anthropic/claude-fable-5-2 medium"
+      fallback: "codex:openai/gpt-6.2-astra medium"
 
     coordinator:
       primary: "claude:anthropic/claude-sonnet-5-5 medium"
@@ -61,8 +61,9 @@ code_cycle:
   orchestration:
     mode: auto        
   # Experimental candidates for a reviewer comparison that has not run yet.
-  # `reviewer_b` matches the default `reviewer` profile (gpt-6-sol high), so
-  # the comparison asks whether `reviewer_a` could replace it; nothing presumes
+  # `reviewer_a` matches the configured `reviewer` profile (claude-sonnet-5-5
+  # high) and `reviewer_b` is its OpenAI counterpart, so the comparison asks
+  # whether `reviewer_b` could replace it; nothing presumes
   # which is better, the calibration decides that. This is the only place an
   # alias maps to a provider and model, so a candidate can be swapped without
   # editing a skill.
@@ -70,9 +71,9 @@ code_cycle:
     profiles:
       reviewer_a:
         provider: anthropic
-        model: claude-sonnet-5
+        model: claude-sonnet-5-5
         effort: high
       reviewer_b:
         provider: openai
-        model: gpt-6-sol
+        model: gpt-6.2-sol
         effort: high
