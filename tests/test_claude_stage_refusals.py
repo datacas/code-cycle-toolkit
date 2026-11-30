@@ -224,6 +224,15 @@ class OwnChangeRequestTests(StageFixture):
                     self.assertFalse(decision.allowed)
                     self.assertIn("current branch's change request", decision.reason)
 
+    def test_the_runtime_branch_wins_over_the_call_directory(self):
+        with self.lookup("open owner/repo fix/550-claude"):
+            for field in ("head_ref", "checkout_branch"):
+                with self.subTest(field=field):
+                    other = self.policy(**{field: "task-other"})
+                    self.assertFalse(sp.check(OWN_PUBLICATION[0], other, cwd=str(self.cwd)).allowed)
+                    same = self.policy(**{field: "fix/550-claude"})
+                    self.assertTrue(sp.check(OWN_PUBLICATION[0], same, cwd=str(self.root)).allowed)
+
     def test_a_checkout_without_a_branch_keeps_the_refusal(self):
         detached = self.root / "plain"
         detached.mkdir()

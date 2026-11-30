@@ -3194,12 +3194,16 @@ def _branch_pull_request(reference: str, policy: StagePolicy, *, cwd: str | None
     if (number is None or not number.isdigit() or not policy.repo
             or not _SAFE_REPOSITORY.fullmatch(policy.repo)):
         return False
-    try:
-        branch = run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True,
-                     text=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    current = (branch.stdout or "").strip() if branch.returncode == 0 else ""
+    # The branch the runtime fixed for this stage wins over whatever directory
+    # the call runs in; only without one is the checkout asked.
+    current = policy.head_ref or policy.checkout_branch
+    if not current:
+        try:
+            branch = run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True,
+                         text=True, timeout=10, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        current = (branch.stdout or "").strip() if branch.returncode == 0 else ""
     if not current:
         return False
     found = GITHUB_FIELD(f"repos/{policy.repo}/pulls/{number}",
