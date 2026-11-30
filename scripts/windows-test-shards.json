@@ -47,6 +47,7 @@
     "unmeasured_modules": [
       "test_basedpyright_configuration",
       "test_command_permissions",
+      "test_claude_stage_refusals",
       "test_consent_variants",
       "test_compose_consent",
       "test_compound_parity",
@@ -108,6 +109,7 @@
     "windows-3": [
       "test_compound_parity",
       "test_command_permissions",
+      "test_claude_stage_refusals",
       "test_consent_variants",
       "test_compose_consent",
       "test_table_consent",
