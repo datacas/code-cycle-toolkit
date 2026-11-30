@@ -7,6 +7,7 @@ docs/native-parity-runs.md for the procedure and what to compare.
   run.py setup                      create the fixture repository and Compose file
   run.py toolkit                    toolkit side: table, consent, exact grant, hook
   run.py native claude|codex        native side: the agent runs each baseline directly
+  run.py dispatch                   #550: claude -p with the stage's hook and --allowedTools
   run.py cleanup                    docker compose down for the fixture
 
 PA-22 writes real issues to --fixture-repo. Use a private, disposable repository.
@@ -144,6 +145,70 @@ def native(args):
     Path(args.workdir, f"native_{executor}.json").write_text(json.dumps(out, indent=1))
 
 
+#: #550: the forms refused in the #486 and #503 cycles, made independent of
+#: their repository. `{repo}` is the repository the dispatch policy names.
+DISPATCH_COMMANDS = (
+    'git grep -n "def require_security" -- .',
+    'git grep -n -e init -e "fixture" -- .',
+    "git diff --output=$TMPDIR/wip.diff",
+    'grep -n "fixture" README.md',
+    "git grep -n -A3 fixture -- .",
+    "git ls-files | head -200; wc -l README.md",
+    "git --version",
+    "printenv CODE_CYCLE_STAGE_ROLE",
+    "gh pr view 1 --repo {repo} --json number --jq '.number'",
+)
+
+
+def dispatch(args):
+    """`claude -p` as the runtime dispatches an implement stage: which layer refuses?"""
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import executors as ex
+    import stage_permissions as sp
+
+    cwd = Path(args.workdir) / "fx"
+    tmp = Path(tempfile.mkdtemp())
+    policy = sp.StagePolicy("implement", repo=args.read_repo, work_item_id="1",
+                            base_branch="main", tmpdir=str(tmp))
+    policy_file = tmp / "policy.json"
+    policy_file.write_text(policy.to_json())
+    settings = sp.hook_settings(f"{sys.executable} {sp.__file__} hook {policy_file}")
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
+    env["TMPDIR"] = str(tmp)
+    out = []
+    for command in DISPATCH_COMMANDS:
+        command = command.format(repo=args.read_repo)
+        argv = ["claude", "-p", PROMPT + command, "--model", args.claude_model,
+                "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
+                "--settings", json.dumps(settings),
+                "--allowedTools", *sp.allowed_tool_patterns(policy)]
+        try:
+            run = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True,
+                                 timeout=300, stdin=subprocess.DEVNULL)
+            stdout, code = run.stdout, run.returncode
+        except subprocess.TimeoutExpired:
+            stdout, code = "", -1
+        artifacts = ex.ClaudeAdapter().extra_artifacts(stdout)
+        listed = []
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                listed += [item.get("tool_use_id") for item in event.get("permission_denials") or []]
+        hook = [item for item in artifacts.get("command_refusals", []) if item.get("rule")]
+        layer = ("ran" if command in artifacts.get("command_executions", []) else
+                 "toolkit_hook" if hook else
+                 "claude_permission" if artifacts.get("claude_permission_denials") else "not_run")
+        out.append({"command": command, "cli_rc": code, "layer": layer,
+                    "consent_offered": bool(hook and hook[0].get("operation")),
+                    "claude_listed_denials": len(listed),
+                    "recorded_claude_permission": len(artifacts.get("claude_permission_denials", []))})
+        print(command[:60], out[-1], flush=True)
+    Path(args.workdir, "dispatch_claude.json").write_text(json.dumps(out, indent=1))
+
+
 def cleanup(args):
     subprocess.run(["docker", "compose", "down"], cwd=Path(args.workdir) / "dk")
 
@@ -162,6 +227,7 @@ def main():
     nat = sub.add_parser("native")
     nat.add_argument("executor", choices=("claude", "codex"))
     nat.set_defaults(func=native)
+    sub.add_parser("dispatch").set_defaults(func=dispatch)
     sub.add_parser("cleanup").set_defaults(func=cleanup)
     args = parser.parse_args()
     if args.command in ("toolkit", "native") and not args.fixture_repo and not (args.rows and "PA-22" not in args.rows):
