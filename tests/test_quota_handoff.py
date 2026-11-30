@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -181,8 +182,20 @@ class AutomaticHandoffTests(QuotaHandoffCase):
         self.assertIn("2026-12-01T10:00:00+00:00", detail)
         self.assertIn("2026-12-02T11:30:00+00:00", detail)
         # The driver reports it BLOCKED rather than asking a person to intervene.
-        from cycle_dispatch import quota_exhausted_everywhere
-        self.assertTrue(quota_exhausted_everywhere(outcome))
+        import run_cycle
+        from cycle_dispatch import StageDispatch
+        dispatch = object.__new__(StageDispatch)
+        dispatch.api = run_cycle
+        dispatch.consent = None
+        dispatch.orca_context = None
+        dispatch.plan_head = self.git("rev-parse", "HEAD")
+        dispatch.stop = Mock(side_effect=lambda because, **kw: SimpleNamespace(
+            status=kw["status"], stopped_because=because, stop_reason=kw["stop_reason"]))
+        report = dispatch.unfinished(outcome, run_cycle.Reported({}), None)
+        self.assertEqual("BLOCKED", report.status)
+        self.assertEqual("dispatch_failed", report.stop_reason)
+        self.assertIn("2026-12-01T10:00:00+00:00", report.stopped_because)
+        self.assertIn("2026-12-02T11:30:00+00:00", report.stopped_because)
         # The worktree is kept, never reset.
         self.assertEqual(b"unstaged after staged\n", (self.cwd / "two.py").read_bytes())
 
@@ -254,6 +267,64 @@ class AutomaticHandoffTests(QuotaHandoffCase):
 
 
 class WriterAndAdoptionTests(QuotaHandoffCase):
+    def test_clean_local_commit_adoption_is_consumed_for_both_stages(self):
+        for role in ("implement", "resolve"):
+            with self.subTest(role=role):
+                store = rc.Checkpoints(self.store.path)
+                baseline = store.capture(str(self.cwd), repo="owner/repo", task="503",
+                                         cycle=f"baseline-{role}", stage=role, kind="baseline",
+                                         change_request="384")
+                (self.cwd / "two.py").write_bytes(f"operator inspected {role}\n".encode())
+                self.git("commit", "-qam", "local work")
+                workspace = ex._workspace_fingerprint(str(self.cwd))
+                assert workspace is not None
+                store.adopt(str(self.cwd), baseline["id"], confirm_fingerprint=workspace["fingerprint"],
+                            operator="operator-login", operator_source="code_host_login",
+                            cycle=f"operator-{role}", stage=role)
+                primary, fallback = ScriptedAdapter("codex"), ScriptedAdapter("claude")
+                outcome = self.recorder([primary, fallback], started_from=role,
+                                        change_request_id="384").stage(role, "resume", cwd=str(self.cwd))
+                self.assertTrue(outcome.succeeded, outcome.decision.explain())
+                self.assertIn("operator_adopted", primary.dispatched[0])
+                self.assertTrue(all(row["consumed_at"] for row in self.rows("recovery_adoptions")))
+
+    def test_implement_adoption_is_consumed_and_released_for_retention(self):
+        store = rc.Checkpoints(self.store.path)
+        baseline = store.capture(str(self.cwd), repo="owner/repo", task="503", cycle="cycle-0",
+                                 stage="implement", kind="baseline")
+        (self.cwd / "two.py").write_bytes(b"operator inspected this edit\n")
+        workspace = ex._workspace_fingerprint(str(self.cwd))
+        assert workspace is not None
+        store.adopt(str(self.cwd), baseline["id"], confirm_fingerprint=workspace["fingerprint"],
+                    operator="operator-login", operator_source="code_host_login",
+                    cycle="operator-1", stage="implement")
+        primary, fallback = ScriptedAdapter("codex"), ScriptedAdapter("claude")
+        outcome = self.recorder([primary, fallback], started_from="implement").stage(
+            "implement", "resume", cwd=str(self.cwd))
+        self.assertTrue(outcome.succeeded, outcome.decision.explain())
+        self.assertIn("operator_adopted", primary.dispatched[0])
+        self.assertEqual(1, len(self.events("adoption_consumed")))
+        store.mark_cycle_terminal("cycle-0")
+        store.mark_cycle_terminal("operator-1")
+        self.assertIn(baseline["id"], {row["id"] for row in store.prunable()})
+
+    def test_resolve_cannot_consume_an_implement_adoption(self):
+        store = rc.Checkpoints(self.store.path)
+        baseline = store.capture(str(self.cwd), repo="owner/repo", task="503", cycle="cycle-0",
+                                 stage="implement", kind="baseline", change_request="384")
+        (self.cwd / "two.py").write_bytes(b"operator inspected this edit\n")
+        workspace = ex._workspace_fingerprint(str(self.cwd))
+        assert workspace is not None
+        store.adopt(str(self.cwd), baseline["id"], confirm_fingerprint=workspace["fingerprint"],
+                    operator="operator-login", operator_source="code_host_login",
+                    cycle="operator-1", stage="implement")
+        primary, fallback = ScriptedAdapter("codex"), ScriptedAdapter("claude")
+        outcome = self.recorder([primary, fallback], change_request_id="384",
+                                started_from="resolve").stage("resolve", "resume", cwd=str(self.cwd))
+        self.assertTrue(outcome.decision.blocked)
+        self.assertEqual([], primary.dispatched)
+        self.assertIsNone(self.rows("recovery_adoptions")[0]["consumed_at"])
+
     def test_concurrent_toolkit_writer_is_refused_before_dispatch(self):
         holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         self.addCleanup(holder.wait)

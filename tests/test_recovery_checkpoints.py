@@ -399,7 +399,7 @@ class AdoptionTests(RepositoryCase):
         assert adopted is not None
         self.assertEqual(("operator_adopted", current), (adopted["kind"], adopted["fingerprint"]))
         workspace = ex._workspace_fingerprint(str(self.cwd))
-        match = self.store.match_adoption(repo="owner/repo", task="503", change_request=None,
+        match = self.store.match_adoption(repo="owner/repo", task="503", stage="resolve", change_request=None,
                                           workspace=workspace)
         assert match is not None
         with self.assertRaisesRegex(rc.RecoveryError, "changed after"):
@@ -408,11 +408,21 @@ class AdoptionTests(RepositoryCase):
         with self.assertRaisesRegex(rc.RecoveryError, "already used"):
             self.store.consume_adoption(match, fingerprint_now=current, by="attempt-2")
         self.assertIsNone(self.store.match_adoption(repo="owner/repo", task="503",
-                                                    change_request=None, workspace=workspace))
+                                                    stage="resolve", change_request=None, workspace=workspace))
         with self.assertRaisesRegex(rc.RecoveryError, "already adopted"):
             self.adopt(row, current)
         self.assertIsNone(self.store.match_adoption(repo="other/repo", task="503",
-                                                    change_request=None, workspace=workspace))
+                                                    stage="resolve", change_request=None, workspace=workspace))
+
+    def test_adoption_matches_only_the_named_stage(self):
+        row = self.capture(kind="baseline")
+        (self.cwd / "two.txt").write_bytes(b"inspected edit\n")
+        self.adopt(row, self.fingerprint(), stage="implement")
+        workspace = ex._workspace_fingerprint(str(self.cwd))
+        self.assertIsNone(self.store.match_adoption(
+            repo="owner/repo", task="503", stage="resolve", change_request=None, workspace=workspace))
+        self.assertIsNotNone(self.store.match_adoption(
+            repo="owner/repo", task="503", stage="implement", change_request=None, workspace=workspace))
 
     def test_adoption_refuses_secret_content(self):
         row = self.capture(kind="baseline")
@@ -497,6 +507,65 @@ class RetentionTests(RepositoryCase):
 
 
 class WriterLockTests(RepositoryCase):
+    def test_same_process_cannot_replace_or_release_another_instances_lock(self):
+        first = rc.WriterLock(str(self.cwd), {"cycle": "first"}).acquire()
+        self.addCleanup(first.release)
+        other = rc.WriterLock(str(self.cwd), {"cycle": "other"})
+        before = Path(first.path).read_bytes()
+        with self.assertRaises(rc.ConcurrentWriter):
+            other.acquire()
+        other.release()
+        self.assertEqual(before, Path(first.path).read_bytes())
+
+    def test_racing_stale_reclaim_does_not_evict_a_live_writer(self):
+        lock = rc.WriterLock(str(self.cwd), {})
+        Path(lock.path).write_text(json.dumps({"pid": 0, "host": lock.owner["host"]}))
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+            "import recovery_checkpoints as rc\n"
+            "lock = rc.WriterLock(sys.argv[1], {})\n"
+            "if sys.argv[2] == 'pause':\n"
+            "    holder = lock.holder\n"
+            "    def paused():\n"
+            "        value = holder()\n"
+            "        print('stale-read', flush=True)\n"
+            "        sys.stdin.readline()\n"
+            "        return value\n"
+            "    lock.holder = paused\n"
+            "try:\n"
+            "    lock.acquire()\n"
+            "except rc.ConcurrentWriter:\n"
+            "    print('rejected', flush=True)\n"
+            "else:\n"
+            "    print('acquired', flush=True)\n"
+            "    sys.stdin.readline()\n"
+            "    lock.release()\n")
+        first = subprocess.Popen([sys.executable, "-c", script, str(self.cwd), "pause"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True)
+        def cleanup():
+            if first.poll() is None:
+                first.kill()
+            first.communicate()
+        self.addCleanup(cleanup)
+        assert first.stdout is not None and first.stdin is not None
+        self.assertEqual("stale-read", first.stdout.readline().strip())
+        # A second process races while the first has inspected the dead holder.
+        second = subprocess.run([sys.executable, "-c", script, str(self.cwd), "race"],
+                                input="\n", capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, second.returncode, second.stderr)
+        self.assertEqual("rejected", second.stdout.strip())
+        first.stdin.write("\n")
+        first.stdin.flush()
+        self.assertEqual("acquired", first.stdout.readline().strip())
+        first.kill()
+        first.communicate()
+        # The guard is already released; reclaim keeps the dead owner's record.
+        recovered = lock.acquire()
+        self.addCleanup(recovered.release)
+        self.assertIsNotNone(recovered.reclaimed)
+
     def test_second_toolkit_writer_is_refused_and_stale_lock_reclaimed(self):
         first = rc.WriterLock(str(self.cwd), {"cycle": "cycle-1", "attempt": "attempt-1"}).acquire()
         self.addCleanup(first.release)

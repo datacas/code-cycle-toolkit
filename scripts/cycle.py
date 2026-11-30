@@ -1015,29 +1015,26 @@ class CycleRecorder:
         """Find the quota handoff a resumed stage continues, or block it."""
         decision = attempt.decision
         if not (attempt.number == 0 and run.role == self.started_from
-                and self.started_from != "implement"
                 and self.mode is RoutingMode.PRODUCTION
                 and run.dispatch_kwargs.get("cwd") and not decision.blocked):
             return
         try:
             from executors import _git_output, _workspace_fingerprint
             cwd = run.dispatch_kwargs["cwd"]
+            workspace = _workspace_fingerprint(cwd)
+            # Explicit adoption also covers a clean tree with local commits.
+            # Consume it even when no dirty-worktree provenance is needed.
+            attempt.adoption = Checkpoints(self.telemetry.path).match_adoption(
+                repo=self.repo_id, task=self.task_id, stage=run.role,
+                change_request=self.change_request_id, workspace=workspace)
+            if attempt.adoption is not None or run.role == "implement":
+                # Without an adoption, keep implement --continue's behavior.
+                return
             if _git_output(cwd, "status", "--porcelain", "--untracked-files=all"):
-                workspace = _workspace_fingerprint(cwd)
-                try:
-                    attempt.handoff = Handoffs(self.telemetry.path).match(
-                        repo=self.repo_id, task=self.task_id, stage=run.role,
-                        pr=self.change_request_id, workspace=workspace,
-                        destination=decision.target)
-                except ValueError:
-                    # An operator's explicit adoption of this exact worktree
-                    # (#503) is the only other provenance a dirty resume has.
-                    adoption = Checkpoints(self.telemetry.path).match_adoption(
-                        repo=self.repo_id, task=self.task_id,
-                        change_request=self.change_request_id, workspace=workspace)
-                    if adoption is None:
-                        raise
-                    attempt.adoption = adoption
+                attempt.handoff = Handoffs(self.telemetry.path).match(
+                    repo=self.repo_id, task=self.task_id, stage=run.role,
+                    pr=self.change_request_id, workspace=workspace,
+                    destination=decision.target)
         except (OSError, ValueError, sqlite3.Error) as error:
             attempt.decision = replace(decision, blocked=True, target=None,
                                        reasons=decision.reasons + (str(error),))

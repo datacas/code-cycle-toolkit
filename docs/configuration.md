@@ -474,6 +474,7 @@ Nothing below is written into your repository, except a project-scope installati
 | `<repo>/.code-cycle/runtime/` + `.code-cycle/.gitignore` | Project runtime installation |
 | `refs/code-cycle/recovery/<id>` and their objects, in the repository's Git object store | Private recovery checkpoints of writing stages; never branches or tags, never pushed. See [Recovery checkpoints](recovery-checkpoints.md). |
 | `<git dir>/code-cycle-writer.lock` | The toolkit writer lock of a worktree during a writing stage |
+| `<git dir>/code-cycle-writer.lock.guard` | Empty, persistent OS lock file serializing writer-lock record changes; never removed during normal operation |
 
 On Windows, the `~/.config/code-cycle-toolkit` directory is `%APPDATA%\code-cycle-toolkit`.
 

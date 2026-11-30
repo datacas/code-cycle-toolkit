@@ -127,6 +127,10 @@ A quota exhaustion in an `implement` or `resolve` stage (#525, absorbed by #503)
 
 The stage row records `reroute_reason` `checkpoint_handoff`; the journal records a `recovery` / `quota_handoff` event with the checkpoint ID and ref, the original and destination executors and models, the starting and current HEAD, the local commit count, the fingerprint and the exhaustion's reset time. An incomplete checkpoint (a secret or another excluded or unsupported path, see [recovery checkpoints](recovery-checkpoints.md#what-a-checkpoint-covers)) stops with `checkpoint_incomplete`; pushed work or a changed publication still stops with `remote_changed` or `publication_changed`. A stopped stage names the checkpoint that keeps its worktree. When the fallback runs out of quota as well, the stage stops and the cycle ends `BLOCKED`, naming every executor's reset time; there is never a second automatic reroute. A stage without a Git worktree keeps the reconciliation above unchanged.
 
+The `BLOCKED` status when both attempted executors exhaust their quotas also
+applies to read-only stages. They keep their existing workspace reconciliation;
+the checkpoint handoff above is specific to writing stages.
+
 ### Operator quota recovery
 
 Use `python3 scripts/quota_state.py --database <telemetry.sqlite> --repo <owner/repo> --task <id> <command>`:

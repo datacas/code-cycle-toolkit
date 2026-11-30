@@ -133,6 +133,13 @@ and the old lock is kept next to it as evidence; an unreadable lock is treated
 as held until `unlock` removes it. A lock the toolkit cannot write is journaled
 and does not stop the stage.
 
+Acquisition, stale-record replacement, release and `unlock` serialize their
+record changes with an OS advisory lock on `code-cycle-writer.lock.guard`.
+That empty guard file stays in the Git directory so every process locks the
+same file; process death releases its OS lock. Threads in one process also
+serialize these changes. Separate lock instances in the same process cannot
+replace each other's live record, and release checks a unique ownership token.
+
 The lock excludes other toolkit writers only. An editor, a shell or another
 tool can still change the worktree, and no lock can attribute such a change.
 That is why the fallback re-verifies the checkpoint immediately before it
@@ -154,11 +161,16 @@ operator command, never by an executor and never automatically:
    adoption once, atomically, after recomputing the fingerprint immediately
    before dispatch.
 
-Adoption is bound to repository, work item, change request, workspace, HEAD,
+Adoption is bound to repository, work item, change request, stage, workspace, HEAD,
 fingerprint and its anchor checkpoint. It is a separate provenance from #389's
 `operator_attested`. It never establishes executor authorship, grants no
 permission, is not functional verification, skips no required check, and
 cannot adopt content the secret exclusions refuse.
+
+Both `implement` and `resolve` resumes consume only an adoption for their own
+stage, including a clean worktree whose adopted changes are local commits.
+An `implement` resume without one keeps its existing `--continue`
+behavior; an adoption for another stage is left unconsumed.
 
 ## Operator commands
 

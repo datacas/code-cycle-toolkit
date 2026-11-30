@@ -25,6 +25,7 @@ against an arbitrary external writer, and nothing here claims they do.
 from __future__ import annotations
 
 import argparse
+import errno
 import fnmatch
 import getpass
 import hashlib
@@ -39,17 +40,20 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 SCHEMA_VERSION = 1
 SECRET_RULES_VERSION = 1
 REF_PREFIX = "refs/code-cycle/recovery/"
 MESSAGE_TITLE = "code-cycle recovery checkpoint"
 LOCK_NAME = "code-cycle-writer.lock"
+# Windows byte-range locks do not serialize threads in the same process.
+_WRITER_THREAD_LOCK = threading.Lock()
 #: The largest file whose content is scanned; a larger one is excluded, so the
 #: scan fails closed rather than capturing what it could not read.
 MAX_SCAN_BYTES = 32 << 20
@@ -655,7 +659,7 @@ class Checkpoints:
                 "operator": operator, "operator_source": operator_source,
                 "provenance": "operator_adopted"}
 
-    def match_adoption(self, *, repo: str, task: str, change_request: str | None,
+    def match_adoption(self, *, repo: str, task: str, stage: str, change_request: str | None,
                        workspace: dict | None) -> dict | None:
         """The unconsumed adoption that covers this exact worktree, if any."""
         if workspace is None or not self._exists():
@@ -664,9 +668,9 @@ class Checkpoints:
         with closing(self.connect()) as connection:
             row = connection.execute(
                 "SELECT * FROM recovery_adoptions WHERE repo_id=? AND task_id=? AND workspace=? "
-                "AND head=? AND fingerprint=? AND consumed_at IS NULL "
+                "AND stage=? AND head=? AND fingerprint=? AND consumed_at IS NULL "
                 "AND (change_request_id IS NULL OR change_request_id=?) ORDER BY rowid DESC LIMIT 1",
-                (repo, task, root, workspace["head"], workspace["fingerprint"],
+                (repo, task, root, stage, workspace["head"], workspace["fingerprint"],
                  change_request)).fetchone()
         return dict(row) if row is not None else None
 
@@ -885,7 +889,7 @@ class WriterLock:
         self.root = root
         self.path = _git_path(root, LOCK_NAME)
         self.owner = {**owner, "pid": os.getpid(), "host": socket.gethostname(),
-                      "acquired_at": _now()}
+                      "acquired_at": _now(), "lock_id": uuid.uuid4().hex}
         self.held = False
         self.reclaimed: dict | None = None
 
@@ -899,7 +903,43 @@ class WriterLock:
         except (OSError, ValueError):
             return {"unreadable": True}
 
+    @contextmanager
+    def _guard(self, *, wait: bool = False) -> Iterator[None]:
+        """Serialize changes to the replaceable lock record on a stable inode.
+
+        Never unlink this guard: replacing it would let two processes lock
+        different inodes. The OS releases the advisory lock on process death.
+        """
+        with _WRITER_THREAD_LOCK:
+            descriptor = os.open(self.path + ".guard", os.O_CREAT | os.O_RDWR, 0o600)
+            with os.fdopen(descriptor, "r+b") as handle:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                except OSError as error:
+                    if error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                        raise ConcurrentWriter(
+                            f"another toolkit writer is updating the worktree lock; lock {self.path}") from error
+                    raise
+                try:
+                    yield
+                finally:
+                    if os.name == "nt":
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
     def acquire(self) -> "WriterLock":
+        with self._guard():
+            return self._acquire_guarded()
+
+    def _acquire_guarded(self) -> "WriterLock":
         for _ in range(2):
             try:
                 descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -907,11 +947,6 @@ class WriterLock:
                 holder = self.holder()
                 if holder is None:
                     continue
-                if (holder.get("host") == self.owner["host"]
-                        and holder.get("pid") == os.getpid()):
-                    os.replace(self._write_temp(), self.path)
-                    self.held = True
-                    return self
                 stale = (not holder.get("unreadable")
                          and holder.get("host") == self.owner["host"]
                          and isinstance(holder.get("pid"), int) and not _alive(holder["pid"]))
@@ -938,22 +973,32 @@ class WriterLock:
             return self
         raise ConcurrentWriter(f"the worktree lock could not be acquired; lock {self.path}")
 
-    def _write_temp(self) -> str:
-        temporary = f"{self.path}.{uuid.uuid4().hex[:8]}"
-        with open(temporary, "w", encoding="utf-8") as handle:
-            json.dump(self.owner, handle)
-        return temporary
-
     def release(self) -> None:
         if not self.held:
             return
-        holder = self.holder()
-        if holder and holder.get("pid") == os.getpid() and holder.get("host") == self.owner["host"]:
-            try:
-                os.remove(self.path)
-            except FileNotFoundError:
-                pass
+        with self._guard(wait=True):
+            holder = self.holder()
+            if holder and holder.get("lock_id") == self.owner["lock_id"]:
+                try:
+                    os.remove(self.path)
+                except FileNotFoundError:
+                    pass
         self.held = False
+
+    def unlock(self, confirm_pid: int) -> tuple[dict | None, str | None]:
+        """Inspect and move a dead holder's record in one guarded operation."""
+        with self._guard():
+            holder = self.holder()
+            if holder is None:
+                return None, None
+            if holder.get("pid") != confirm_pid and not holder.get("unreadable"):
+                raise RecoveryError("the lock holder is not the confirmed process")
+            if not holder.get("unreadable") and holder.get("host") == socket.gethostname() \
+                    and _alive(int(holder.get("pid") or 0)):
+                raise RecoveryError("the lock holder is still running")
+            evidence = f"{self.path}.stale-{uuid.uuid4().hex[:8]}"
+            os.replace(self.path, evidence)
+            return holder, evidence
 
 
 # -- operator CLI ------------------------------------------------------------------
@@ -1021,17 +1066,10 @@ def main(argv: list[str] | None = None, *, identity: Callable[[], tuple[str, str
             return 0
         if args.command == "unlock":
             lock = WriterLock(args.cwd, {})
-            holder = lock.holder()
+            holder, evidence = lock.unlock(args.confirm_pid)
             if holder is None:
                 print(json.dumps({"lock": lock.path, "action": "absent"}))
                 return 0
-            if holder.get("pid") != args.confirm_pid and not holder.get("unreadable"):
-                raise RecoveryError("the lock holder is not the confirmed process")
-            if not holder.get("unreadable") and holder.get("host") == socket.gethostname() \
-                    and _alive(int(holder.get("pid") or 0)):
-                raise RecoveryError("the lock holder is still running")
-            evidence = f"{lock.path}.stale-{uuid.uuid4().hex[:8]}"
-            os.replace(lock.path, evidence)
             operator, source = identity()
             _journal(args.database, repo=str(holder.get("repo") or "-"),
                      task=str(holder.get("task") or "-"), status="unlocked",
