@@ -291,13 +291,24 @@ class AttributionTests(StageFixture):
 class StreamingClaude(Talker):
     """A Claude implementer whose refusals pass through the real hook and parser."""
 
-    def __init__(self, fixture, calls, status="BLOCKED"):
+    def __init__(self, fixture, calls, status="BLOCKED", review=None):
         super().__init__("claude")
         self.fixture, self.calls, self.status = fixture, calls, status
+        #: `(calls, status)` for the review stage; only inherited tools here.
+        self.review = review
 
     def dispatch(self, target, task, **kwargs):
         self.dispatched.append(task)
         policy = kwargs.get("command_policy")
+        if policy is not None and policy.role == "review" and self.review is not None:
+            calls, status = self.review
+            events = [tool_call(f"r{index}", tool, data) for index, (tool, data) in enumerate(calls)]
+            events.append({"type": "result", "permission_denials": [
+                denied(f"r{index}", tool, data) for index, (tool, data) in enumerate(calls)]})
+            return ex.DispatchResult(ex.DispatchOutcome.SUCCEEDED, "claude", target,
+                start_state="started", process_exited=True,
+                agent_output=block(status, head_sha=SHA, security_audit_ran=True),
+                artifacts=ex.ClaudeAdapter().extra_artifacts(stream(*events)))
         if policy is None or policy.role != "implement":
             return ex.DispatchResult(ex.DispatchOutcome.SUCCEEDED, "claude", target,
                 start_state="started", process_exited=True, agent_output=block("APPROVED"))
@@ -322,9 +333,8 @@ class StreamingClaude(Talker):
             artifacts=ex.ClaudeAdapter().extra_artifacts(stream(*events)))
 
 
-@unittest.skipIf(os.name == "nt", "POSIX command forms")
-class CompletedStageTests(RunCycleTestCase):
-    """AC-2: an optional refusal never turns a published implementation into BLOCKED."""
+class ClaudeCycle(RunCycleTestCase):
+    """A whole cycle whose Claude stages stream refusals through the real parser."""
 
     def setUp(self):
         super().setUp()
@@ -332,8 +342,8 @@ class CompletedStageTests(RunCycleTestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
-    def cycle(self, calls, status="BLOCKED"):
-        claude = StreamingClaude(self.fixture, calls, status)
+    def cycle(self, calls, status="BLOCKED", review=None, observer=published):
+        claude = StreamingClaude(self.fixture, calls, status, review)
         broker = grants.ConsentBroker("owner/api", platform="linux",
                                       store=grants.ConsentStore(self.home / "consents.json"))
         profiles = router.load_profiles({"code_cycle": {"profiles": {
@@ -342,12 +352,17 @@ class CompletedStageTests(RunCycleTestCase):
         report = rc.run_cycle("owner/api", "435", router.TaskSignals(), self.store,
             registry=ex.Registry([claude]), availability={"claude": ex.Availability.READY},
             profiles=profiles, issue_review="off", consent=broker,
-            publication_observer=lambda *_: published(), trusted_authors=("reviewer",))
+            publication_observer=lambda *_: observer(), trusted_authors=("reviewer",))
         return report, claude
 
     def journal(self, component):
         from cycle_journal import events
         return [row for row in events(self.store.path, "owner/api") if row["component"] == component]
+
+
+@unittest.skipIf(os.name == "nt", "POSIX command forms")
+class CompletedStageTests(ClaudeCycle):
+    """AC-2: an optional refusal never turns a published implementation into BLOCKED."""
 
     def assert_completed(self, report, claude):
         self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
@@ -380,6 +395,37 @@ class CompletedStageTests(RunCycleTestCase):
             ("Bash", {"command": "printenv CODE_CYCLE_STAGE_ROLE"}),
             ("mcp__serena__find_symbol", {"name_path_pattern": "x"})], status="IMPLEMENTED")
         self.assert_completed(report, claude)
+
+
+@unittest.skipIf(os.name == "nt", "POSIX command forms")
+class UnattendedHostLimitTests(ClaudeCycle):
+    """REV-001: with no one to ask, an inherited MCP denial raises no consent question.
+
+    The toolkit cannot grant an inherited MCP tool (#486), so an allow/deny
+    question about one could never be answered usefully. The refusal is still
+    journaled as `claude_permission` and classified as a host limit.
+    """
+
+    MCP = ("mcp__serena__find_symbol", {"name_path_pattern": "x"})
+
+    def unattended(self):
+        return [row["command"] for row in self.journal("unattended_denial")]
+
+    def test_an_unreconciled_blocked_stage_asks_only_about_its_grantable_refusal(self):
+        command = 'git grep -n "def require_security" -- scripts'
+        self.cycle([("Bash", {"command": command}), self.MCP], observer=lambda: None)
+        self.assertEqual([command], self.unattended())
+        refused = self.journal("claude_permission")
+        self.assertEqual(["mcp__serena__find_symbol"], [row["command"] for row in refused])
+        classified = {row["command"]: row["status"] for row in self.journal("denial_classification")}
+        self.assertEqual(cp.AUXILIARY_DENIAL, classified["mcp__serena__find_symbol"])
+
+    def test_a_review_awaiting_ci_asks_nothing_about_an_mcp_refusal(self):
+        self.cycle([], status="IMPLEMENTED", review=([self.MCP], "REVIEW_PASSED_AWAITING_CI"))
+        self.assertEqual([], self.unattended())
+        refused = self.journal("claude_permission")
+        self.assertEqual(["mcp__serena__find_symbol"], [row["command"] for row in refused])
+        self.assertEqual(["review"], [row["role"] for row in self.journal("denial_classification")])
 
 
 if __name__ == "__main__":

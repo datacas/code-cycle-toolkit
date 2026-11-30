@@ -820,7 +820,9 @@ for the current head is recovered from it and continues to the CI gate
 An implement or resolve stage that published and then reported `BLOCKED` is
 judged with the denial among its other refusals, as an auxiliary host limit:
 the published state the runtime verifies decides whether it completes (#550).
-The denial is never a consent question.
+The denial is never a consent question, in any stage or status: an unattended
+run journals no `unattended_denial` decision for it, because the toolkit can
+neither grant nor deny an inherited tool.
 
 ### Own stage artefacts and dispatch-unique paths (#486)
 
@@ -1054,7 +1056,9 @@ refusal in such a run, not only `--detach` (#464):
    reason and runtime class (`denial_classification`), and as a pending
    decision (`decision_asked`, component `unattended_denial`, status
    `unanswered`). The decisions record of the cycle lists it afterwards, and
-   `--grant command_<sha256>=…` answers it on the next run.
+   `--grant command_<sha256>=…` answers it on the next run. A denial of an
+   inherited MCP tool is classified but never pending: it is a host limit
+   ([Inherited MCP tools](#inherited-mcp-tools-486)).
 3. **An incidental denial continues.** A stage whose work is done, whose
    publication is verified and whose refusals were only inspection or
    redundant keeps its status. The checks it could not run stay `not_verified`.

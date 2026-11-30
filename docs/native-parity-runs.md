@@ -97,6 +97,12 @@ the hook allowed is a gap in the dispatch's `--allowedTools`: file it with the
 output. The quoted, `-e`, `$TMPDIR` and compound forms stay `toolkit_hook`
 under #524; `git grep -n -A3` runs.
 
+`dispatch` does not cover PA-53, the stage's own pull request named by number
+(`gh pr edit <n>`, `gh pr comment <n>`). Allowing it needs an open pull request
+whose head is the fixture's branch, and running it would publish on that pull
+request. PA-53 is pinned by `OwnChangeRequestTests` in
+`tests/test_claude_stage_refusals.py`, with the GitHub lookup mocked.
+
 ## What each side does
 
 | Side | What it runs |
@@ -151,3 +157,10 @@ Limits of this comparison:
   execution with execution after the real shared hook accepts each executor's
   grant metadata; they do not launch either native executor, so this run is
   the native evidence.
+- 2026-11-30, #550 (PR #555, commit `3862376`): `dispatch` with this
+  branch's `scripts/`, outside any cycle. All nine `DISPATCH_COMMANDS` rows
+  pass. `git grep -n -A3 fixture -- .` ran; the other eight were refused by
+  `toolkit_hook` with a consent question. Claude listed each hook `deny` among
+  its own `permission_denials` (one entry, two for `git --version` and
+  `printenv CODE_CYCLE_STAGE_ROLE`), and none was recorded as
+  `claude_permission`. PA-53 was not part of the run (see the #550 section).
