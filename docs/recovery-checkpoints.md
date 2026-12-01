@@ -131,7 +131,8 @@ writer on the same worktree is refused before it dispatches, naming the
 holder. A lock whose holder process no longer runs on this host is reclaimed,
 and the old lock is kept next to it as evidence; an unreadable lock is treated
 as held until `unlock` removes it. A lock the toolkit cannot write is journaled
-and does not stop the stage.
+(`lock_unavailable`) and does not stop the stage. A release that fails is
+journaled (`lock_release_failed`) and never replaces the stage's own outcome.
 
 Acquisition, stale-record replacement, release and `unlock` serialize their
 record changes with an OS advisory lock on `code-cycle-writer.lock.guard`.
@@ -170,7 +171,11 @@ cannot adopt content the secret exclusions refuse.
 Both `implement` and `resolve` resumes consume only an adoption for their own
 stage, including a clean worktree whose adopted changes are local commits.
 An `implement` resume without one keeps its existing `--continue`
-behavior; an adoption for another stage is left unconsumed.
+behavior; an adoption for another stage is left unconsumed. When an adoption
+exists for a dirty `resolve` worktree, it takes precedence over a quota handoff
+record of the same worktree. A failed adoption lookup is journaled
+(`adoption_lookup_failed`) and treated as no adoption; it never blocks the
+resume by itself.
 
 ## Operator commands
 

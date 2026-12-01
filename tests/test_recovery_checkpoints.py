@@ -561,7 +561,9 @@ class WriterLockTests(RepositoryCase):
         self.assertEqual("acquired", first.stdout.readline().strip())
         first.kill()
         first.communicate()
-        # The guard is already released; reclaim keeps the dead owner's record.
+        # Process death released its guard. Mark the record dead portably: an
+        # open Windows process handle keeps a killed PID looking alive.
+        Path(lock.path).write_text(json.dumps({"pid": 0, "host": lock.owner["host"]}))
         recovered = lock.acquire()
         self.addCleanup(recovered.release)
         self.assertIsNotNone(recovered.reclaimed)

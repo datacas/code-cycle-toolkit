@@ -568,7 +568,7 @@ class CycleRecorder:
                 self._persist_attempt(run, attempt, result)
             finally:
                 if attempt.writer_lock is not None:
-                    attempt.writer_lock.release()
+                    self._release_writer(run, attempt.writer_lock)
             if not attempt.retry:
                 break
             run.parent_attempt_id = attempt.attempt_id
@@ -750,6 +750,14 @@ class CycleRecorder:
                           correlation={key: lock.reclaimed.get(key) for key in
                                        ("pid", "host", "cycle", "evidence")})
         attempt.writer_lock = lock
+
+    def _release_writer(self, run: _StageRun, lock: WriterLock) -> None:
+        """A release failure is journaled; it never masks the stage's own outcome."""
+        try:
+            lock.release()
+        except (OSError, RecoveryError) as error:
+            self._journal("failure", role=run.role, component="recovery",
+                          status="lock_release_failed", detail=f"{error}; lock {lock.path}")
 
     def _checkpoint(self, run: _StageRun, attempt: _Attempt, kind: str) -> dict[str, Any] | None:
         """Best effort: a checkpoint that cannot be taken is journaled, never a veto."""
@@ -1018,19 +1026,27 @@ class CycleRecorder:
                 and self.mode is RoutingMode.PRODUCTION
                 and run.dispatch_kwargs.get("cwd") and not decision.blocked):
             return
+        from executors import _git_output, _workspace_fingerprint
+        cwd = run.dispatch_kwargs["cwd"]
+        workspace = None
         try:
-            from executors import _git_output, _workspace_fingerprint
-            cwd = run.dispatch_kwargs["cwd"]
             workspace = _workspace_fingerprint(cwd)
             # Explicit adoption also covers a clean tree with local commits.
             # Consume it even when no dirty-worktree provenance is needed.
             attempt.adoption = Checkpoints(self.telemetry.path).match_adoption(
                 repo=self.repo_id, task=self.task_id, stage=run.role,
                 change_request=self.change_request_id, workspace=workspace)
-            if attempt.adoption is not None or run.role == "implement":
-                # Without an adoption, keep implement --continue's behavior.
-                return
+        except (OSError, ValueError, sqlite3.Error) as error:
+            # The optional adoption lookup is recorded, never a veto (#450).
+            self._journal("failure", role=run.role, component="recovery",
+                          status="adoption_lookup_failed", detail=str(error))
+        if attempt.adoption is not None or run.role == "implement":
+            # Without an adoption, keep implement --continue's behavior.
+            return
+        try:
             if _git_output(cwd, "status", "--porcelain", "--untracked-files=all"):
+                if workspace is None:
+                    workspace = _workspace_fingerprint(cwd)
                 attempt.handoff = Handoffs(self.telemetry.path).match(
                     repo=self.repo_id, task=self.task_id, stage=run.role,
                     pr=self.change_request_id, workspace=workspace,

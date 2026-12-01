@@ -11,6 +11,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -184,14 +185,14 @@ class AutomaticHandoffTests(QuotaHandoffCase):
         # The driver reports it BLOCKED rather than asking a person to intervene.
         import run_cycle
         from cycle_dispatch import StageDispatch
-        dispatch = object.__new__(StageDispatch)
+        dispatch: Any = object.__new__(StageDispatch)
         dispatch.api = run_cycle
         dispatch.consent = None
         dispatch.orca_context = None
         dispatch.plan_head = self.git("rev-parse", "HEAD")
         dispatch.stop = Mock(side_effect=lambda because, **kw: SimpleNamespace(
             status=kw["status"], stopped_because=because, stop_reason=kw["stop_reason"]))
-        report = dispatch.unfinished(outcome, run_cycle.Reported({}), None)
+        report: Any = dispatch.unfinished(outcome, run_cycle.Reported(), None)
         self.assertEqual("BLOCKED", report.status)
         self.assertEqual("dispatch_failed", report.stop_reason)
         self.assertIn("2026-12-01T10:00:00+00:00", report.stopped_because)
@@ -307,6 +308,28 @@ class WriterAndAdoptionTests(QuotaHandoffCase):
         store.mark_cycle_terminal("cycle-0")
         store.mark_cycle_terminal("operator-1")
         self.assertIn(baseline["id"], {row["id"] for row in store.prunable()})
+
+    def test_failed_adoption_lookup_never_blocks_an_implement_resume(self):
+        primary, fallback = ScriptedAdapter("codex"), ScriptedAdapter("claude")
+        with patch.object(rc.Checkpoints, "match_adoption",
+                          side_effect=sqlite3.OperationalError("database is locked")):
+            outcome = self.recorder([primary, fallback], started_from="implement").stage(
+                "implement", "resume", cwd=str(self.cwd))
+        self.assertTrue(outcome.succeeded, outcome.decision.explain())
+        self.assertEqual(1, len(primary.dispatched))
+        failure = self.events("adoption_lookup_failed")
+        self.assertEqual(1, len(failure))
+        self.assertIn("database is locked", failure[0]["detail"])
+
+    def test_lock_release_failure_is_journaled_not_raised(self):
+        primary, fallback = ScriptedAdapter("codex"), ScriptedAdapter("claude")
+        with patch.object(rc.WriterLock, "release",
+                          side_effect=rc.ConcurrentWriter("guard busy")):
+            outcome = self.recorder([primary, fallback]).stage("implement", "work", cwd=str(self.cwd))
+        self.assertTrue(outcome.succeeded, outcome.decision.explain())
+        failure = self.events("lock_release_failed")
+        self.assertEqual(1, len(failure))
+        self.assertIn("guard busy", failure[0]["detail"])
 
     def test_resolve_cannot_consume_an_implement_adoption(self):
         store = rc.Checkpoints(self.store.path)
