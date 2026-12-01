@@ -67,7 +67,7 @@ a contract breach. This inventory adds no new permission or veto.
 | `run_cycle._main_worktree_root` | 1 | safe-to-swallow: optional root discovery returns absent |
 | `cycle.CycleRecorder.__init__` | 1 | safe-to-swallow: quota persistence is optional |
 | `cycle.CycleRecorder._check_codex_effort` | 1 | safe-to-swallow: unavailable optional model catalog |
-| `cycle.CycleRecorder._match_handoff` | 1 | report-with-cause: handoff cannot be claimed on storage failure |
+| `cycle.CycleRecorder._match_handoff` | 2 | report-with-cause: a failed optional adoption lookup is journaled and treated as no adoption, never a veto (#503); a handoff that cannot be claimed on storage failure blocks the dirty resume |
 | `cycle.CycleRecorder._effect_snapshot` | 1 | degrade-to-not_verified: absent snapshot supplies no effect evidence |
 | `cycle.CycleRecorder._claim_handoff` | 1 | report-with-cause: storage error propagated |
 | `cycle.CycleRecorder._find_blocker` | 2 | safe-to-swallow: optional publication evidence unavailable, no success inferred; report-with-cause: pre-stage ancestry probe failures remain unverified and stop reconciliation |
@@ -76,6 +76,7 @@ a contract breach. This inventory adds no new permission or veto.
 | `cycle.CycleRecorder._observe_shadow` | 1 | safe-to-swallow: shadow experiment cannot decide routing |
 | `cycle.CycleRecorder._recovery_root` | 1 | safe-to-swallow: no resolvable Git worktree means no checkpoint, never a veto (#503) |
 | `cycle.CycleRecorder._acquire_writer` | 1 | report-with-cause: an unwritable writer lock is journaled and the stage still runs (#503) |
+| `cycle.CycleRecorder._release_writer` | 1 | report-with-cause: a failed lock release is journaled and never replaces the stage's outcome (#503) |
 | `cycle.CycleRecorder._checkpoint` | 1 | report-with-cause: a failed checkpoint is journaled and never stops the stage (#503) |
 | `cycle.CycleRecorder._check_checkpoint_handoff` | 1 | degrade-to-not_verified: an unreadable checkpoint cannot prove the worktree, so the automatic fallback stops and the checkpoint is named (#503) |
 | `cycle.CycleRecorder._hand_over` | 1 | safe-to-swallow: the local commit count is telemetry only |

@@ -1030,12 +1030,14 @@ class CycleRecorder:
         cwd = run.dispatch_kwargs["cwd"]
         workspace = None
         try:
-            workspace = _workspace_fingerprint(cwd)
-            # Explicit adoption also covers a clean tree with local commits.
-            # Consume it even when no dirty-worktree provenance is needed.
-            attempt.adoption = Checkpoints(self.telemetry.path).match_adoption(
-                repo=self.repo_id, task=self.task_id, stage=run.role,
-                change_request=self.change_request_id, workspace=workspace)
+            # Adoptions exist only for a Git worktree the toolkit can lock.
+            if run.recovery_root is not None:
+                workspace = _workspace_fingerprint(cwd)
+                # Explicit adoption also covers a clean tree with local commits.
+                # Consume it even when no dirty-worktree provenance is needed.
+                attempt.adoption = Checkpoints(self.telemetry.path).match_adoption(
+                    repo=self.repo_id, task=self.task_id, stage=run.role,
+                    change_request=self.change_request_id, workspace=workspace)
         except (OSError, ValueError, sqlite3.Error) as error:
             # The optional adoption lookup is recorded, never a veto (#450).
             self._journal("failure", role=run.role, component="recovery",
