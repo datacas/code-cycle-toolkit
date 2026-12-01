@@ -164,6 +164,15 @@ class CaptureAndRestoreTests(RepositoryCase):
         self.assertEqual(b"plain text\n", (self.cwd / "data.enc").read_bytes())
         self.assertEqual(b"staged text\n", (self.cwd / "kept.enc").read_bytes())
 
+    def test_staged_deletions_stay_out_of_the_filtered_list(self):
+        # Only a regular file that kept its cleaned blob is named in the metadata.
+        self.git("rm", "-q", "gone.txt")
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        metadata = rc._metadata(str(self.cwd), row["commit_sha"]) or {}
+        self.assertIs(True, metadata.get("unfiltered"))
+        self.assertEqual([], metadata.get("filtered"))
+
     def test_a_checkpoint_without_exact_blobs_keeps_gits_checkout(self):
         # A checkpoint that does not declare unfiltered blobs is never rewritten.
         self.git("config", "core.autocrlf", "true")

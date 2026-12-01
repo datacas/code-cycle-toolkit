@@ -77,8 +77,9 @@ rewritten, what Git checked out stays and `restore` reports `matches: false`.
 A path with a `filter` driver (Git LFS, an encrypting filter) is the
 exception: it keeps the blob its clean filter produced, so content the driver
 keeps out of the object store stays out, and the driver's smudge filter
-restores it. The same holds for a staged-only file that is unreadable or
-larger than 32 MiB. The checkpoint commit names those paths in `filtered`.
+restores it. The same holds for a staged-only regular file whose bytes on disk
+are unreadable, larger than 32 MiB or hold a credential. The checkpoint commit
+names those paths in `filtered`.
 
 Never captured: ignored files, sockets, devices and FIFOs, and secrets.
 Reported as unsupported: dirty submodules, nested repositories, unmerged index

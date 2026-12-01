@@ -749,7 +749,7 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
             # bytes replace that blob when they are safe to store.
             if _scannable(full):
                 regular.append(path)
-            else:
+            elif _regular_file(full):
                 filtered.append(path)
             continue
         try:
@@ -827,6 +827,13 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
 _FILE_MODES = {"100644", "100755"}
 
 
+def _regular_file(full: str) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(full).st_mode)
+    except OSError:
+        return False
+
+
 def _scannable(full: str) -> bool:
     """Whether `full` is a regular file whose content holds no known credential."""
     try:
@@ -859,7 +866,7 @@ def _store_unfiltered(root: str, env: dict, paths: list[str]) -> list[str]:
                   ).stdout.split(b"\0")
     driven = {name.decode("utf-8", "surrogateescape")
               for name, value in zip(listed[0::3], listed[2::3])
-              if value not in {b"unspecified", b"unset"}}
+              if value not in {b"unspecified", b"unset", b"set"}}   # `set` names no driver
     paths = [path for path in paths if path not in driven]
     wanted = set(paths)
     modes: dict[str, tuple[str, str]] = {}
@@ -934,8 +941,9 @@ def _commit(root: str, head: str | None, content: dict, metadata: dict) -> str:
     parents = ["-p", head] if head else []
     index_commit = _out(root, "commit-tree", "--no-gpg-sign", content["index_tree"], *parents,
                         "-m", f"{MESSAGE_TITLE} index {metadata['id']}", env=_IDENTITY)
+    # On standard input: the metadata can outgrow one command-line argument.
     return _out(root, "commit-tree", "--no-gpg-sign", content["worktree_tree"], *parents,
-                "-p", index_commit, "-m", message, env=_IDENTITY)
+                "-p", index_commit, "-F", "-", env=_IDENTITY, input=message.encode("utf-8"))
 
 
 def _metadata(root: str, commit: str) -> dict | None:
