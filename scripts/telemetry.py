@@ -313,6 +313,8 @@ FIELD_SPECS: dict[str, tuple[str, frozenset | None]] = {
         "remote_changed", "publication_changed", "unsupported_effort", "same_sandbox",
         # A sensitive sandbox grant (schema 20).
         "permission_required", "permission_answered",
+        # A quota stop of a writing stage and its recovery checkpoint (#503).
+        "checkpoint_handoff", "checkpoint_incomplete",
     })),
     "reroute_error_code": ("token", frozenset({
         "capacity", "transport", "timeout", "quota", "unsupported_effort",

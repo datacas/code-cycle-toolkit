@@ -2697,7 +2697,8 @@ def _checkout_fingerprint(path: str) -> dict:
 
 
 def _workspace_fingerprint(path: str, *, max_files: int | None = None,
-                           max_bytes: int | None = None) -> dict | None:
+                           max_bytes: int | None = None,
+                           include_staged: bool = False) -> dict | None:
     """What a read-only stage must leave exactly as it found it.
 
     HEAD, the branch ref, the porcelain status including every untracked file,
@@ -2709,6 +2710,8 @@ def _workspace_fingerprint(path: str, *, max_files: int | None = None,
 
     Optional budgets are used only for best-effort start evidence. Exceeding
     one returns None. Read-only contract callers omit them and remain exhaustive.
+    Checkpoints also hash staged-only paths so Git normalization cannot hide
+    changes to their physical bytes.
     """
     root = _git_output(path, "rev-parse", "--show-toplevel")
     head = _git_output(root, "rev-parse", "HEAD")
@@ -2718,6 +2721,10 @@ def _workspace_fingerprint(path: str, *, max_files: int | None = None,
     changed = _git_output(
         root, "ls-files", "-z", "--modified", "--others", "--exclude-standard",
     )
+    if include_staged:
+        changed += "\0" + _git_output(
+            root, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z",
+        )
     paths = sorted(set(filter(None, changed.split("\0"))))
     if max_files is not None and len(paths) > max_files:
         return None

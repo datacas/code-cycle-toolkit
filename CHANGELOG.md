@@ -7,6 +7,21 @@ All notable changes to this project are documented here. This project follows
 
 ### Added
 
+- **Durable recovery checkpoints for writing stages (#503, absorbs #525).**
+  An `implement` or `resolve` stage in a Git worktree records the exact staged,
+  unstaged and eligible untracked state as Git objects behind a private
+  `refs/code-cycle/recovery/<id>` ref, before it edits and again when it is
+  interrupted or runs out of quota. A quota stop now hands the same worktree to
+  the configured fallback once, in the same stage, from a complete checkpoint,
+  including local commits, instead of stopping `dirty_workspace` or
+  `workspace_changed`; both executors exhausted ends `BLOCKED` naming both
+  reset times. Secret paths, credential content and ignored files are never
+  captured (`code_cycle.recovery.secret_paths` adds patterns), a toolkit
+  writer lock refuses a second toolkit writer on the same worktree, and
+  `scripts/recovery_checkpoints.py` offers `inspect`, `restore`, explicit
+  `adopt` (`operator_adopted`), `discard`, lifecycle-based `prune` and
+  `unlock`. Recovery approves nothing and skips no check. See
+  `docs/recovery-checkpoints.md`.
 - **Bounded re-read of review and rereview publications (#446).** A `review`
   or `rereview` publication that is not seen at the first read is re-read after
   1 s, 2 s and 4 s, correlated by the receipt's `attempt_id`, before it is

@@ -67,13 +67,22 @@ a contract breach. This inventory adds no new permission or veto.
 | `run_cycle._main_worktree_root` | 1 | safe-to-swallow: optional root discovery returns absent |
 | `cycle.CycleRecorder.__init__` | 1 | safe-to-swallow: quota persistence is optional |
 | `cycle.CycleRecorder._check_codex_effort` | 1 | safe-to-swallow: unavailable optional model catalog |
-| `cycle.CycleRecorder._match_handoff` | 1 | report-with-cause: handoff cannot be claimed on storage failure |
+| `cycle.CycleRecorder._match_handoff` | 2 | report-with-cause: a failed optional adoption lookup is journaled and treated as no adoption, never a veto (#503); a handoff that cannot be claimed on storage failure blocks the dirty resume |
 | `cycle.CycleRecorder._effect_snapshot` | 1 | degrade-to-not_verified: absent snapshot supplies no effect evidence |
 | `cycle.CycleRecorder._claim_handoff` | 1 | report-with-cause: storage error propagated |
 | `cycle.CycleRecorder._find_blocker` | 2 | safe-to-swallow: optional publication evidence unavailable, no success inferred; report-with-cause: pre-stage ancestry probe failures remain unverified and stop reconciliation |
 | `cycle.CycleRecorder._record_quota_exhaustion` | 1 | safe-to-swallow: optional quota persistence |
 | `cycle.CycleRecorder._clear_quota` | 1 | safe-to-swallow: optional quota persistence |
 | `cycle.CycleRecorder._observe_shadow` | 1 | safe-to-swallow: shadow experiment cannot decide routing |
+| `cycle.CycleRecorder._recovery_root` | 1 | safe-to-swallow: no resolvable Git worktree means no checkpoint, never a veto (#503) |
+| `cycle.CycleRecorder._acquire_writer` | 1 | report-with-cause: an unwritable writer lock is journaled and the stage still runs (#503) |
+| `cycle.CycleRecorder._release_writer` | 1 | report-with-cause: a failed lock release is journaled and never replaces the stage's outcome (#503) |
+| `cycle.CycleRecorder._checkpoint` | 1 | report-with-cause: a failed checkpoint is journaled and never stops the stage (#503) |
+| `cycle.CycleRecorder._check_checkpoint_handoff` | 1 | degrade-to-not_verified: an unreadable checkpoint cannot prove the worktree, so the automatic fallback stops and the checkpoint is named (#503) |
+| `cycle.CycleRecorder._hand_over` | 1 | safe-to-swallow: the local commit count is telemetry only |
+| `cycle.CycleRecorder._consume_checkpoints` | 1 | safe-to-swallow: optional lifecycle bookkeeping; consumed or not, nothing is deleted |
+| `cycle.CycleRecorder._claim_adoption` | 1 | report-with-cause: storage error or changed worktree propagated before dispatch |
+| `cycle.CycleRecorder.close` | 1 | safe-to-swallow: optional retention bookkeeping |
 | `cycle_dispatch.StageDispatch._question_evidence` | 1 | safe-to-swallow: optional question diagnostics |
 | `cycle_dispatch.StageDispatch.run` | 1 | safe-to-swallow: optional snapshot file, original snapshot preserved in memory |
 | `cycle_dispatch.StageDispatch.record_resume_point` | 1 | safe-to-swallow: optional resume point, manual resume remains |
@@ -194,6 +203,8 @@ given instead of line numbers so the references stay valid.
 | PA-51 | Command-output targets require an explicit confirmed definition before permission; reviews request a separate cycle-only grant | `grants.ConsentBroker.request_definition`, `request` | User-defined source and role boundaries; output is an untrusted suggestion and a definition never authorizes access | #509 | role contract | #509 (converted to canonical consent and separate review scopes) |
 | PA-52 | MCP tools a stage inherits from the user's configuration are neither hidden nor pre-approved by the toolkit; a `claude -p` denial of one is recorded as a `claude_permission` refusal (host limit), never invalidates evidence already obtained, and never becomes the stop cause of a review recovered from its receipt | `scripts/cycle_dispatch.py` (receipt recovery), `scripts/cycle_review_gate.py` (`recover_review`), `docs/host-permissions.md#inherited-mcp-tools-486` | The user's configuration decides which inherited tools run; a code-executing MCP tool runs outside the command hook and is not presented as supervised | #486: an MCP tool denial was mixed into a receipt-recovery stop | real limit | #486; since #550 a published implement or resolve stage that reported `BLOCKED` is reconciled with the denial counted as an auxiliary host limit, still never a question, including no `unattended_denial` decision in a run without a human channel |
 | PA-53 | Before the cycle records its change request, `gh pr edit` and `gh pr comment` in implement may target only the current branch's pull request. Naming that pull request by number was refused, which refused the stage's own receipt publication after it opened the PR. Since #550 the number is allowed when GitHub reports it, at the moment of the call, as the open pull request of this repository whose head is the checkout's branch; any other number, or any doubt, keeps the refusal | `stage_permissions._check_gh`, `_branch_pull_request` | Publication only on the cycle's own change request (PA-11) | #486: `gh pr edit 549 --body-file $TMPDIR/report.md`; #503: `gh pr comment 554 --body-file $TMPDIR/pr-comment.md` | toolkit veto | #550 |
+| PA-54 | A second toolkit writer on a worktree whose writer lock a live toolkit process holds is refused before it dispatches; contention while another process updates the lock record is also refused. Record changes serialize on a persistent OS guard, including reclaim, release and operator unlock. A lock of a dead process on this host is reclaimed with its record kept, an unreadable lock is held until `recovery_checkpoints.py unlock`, and a lock the toolkit cannot write never stops the stage | `recovery_checkpoints.WriterLock`, `cycle.CycleRecorder._acquire_writer` | Two toolkit writers on one worktree would make every recovery checkpoint ambiguous | #503 | role contract | — |
+| PA-55 | The automatic quota handoff of a writing stage stops when the toolkit cannot prove what it would hand over: an incomplete checkpoint (`checkpoint_incomplete`), HEAD not descending from the stage's start, a changed remote or publication, an unknown starting state, or a worktree that changed between the checkpoint and the fallback | `cycle.CycleRecorder._checkpoint_gate`, `cycle.CycleRecorder._check_checkpoint_handoff` | An automatic reroute continues only work whose state is recorded exactly | #525 | role contract | — |
 
 ## Kept restrictions
 
@@ -232,6 +243,8 @@ Why each real limit and role contract stays.
 | PA-50 | The current Codex stage masks its own daemon directory with mode 000. Nested Codex execution is unavailable here; the host-reported spike and suite are preserved separately from current-head local verification in `research/local-sockets-509.md`. |
 | PA-51 | The owner's canonical-parameter and trusted-source requirement is enforced before consent. Missing definitions ask for an exact path or domain; review roles accept cycle or deny only and never inherit writer grants. |
 | PA-52 | The host's permission layer, not the toolkit, decides an inherited MCP tool. The same agent run directly in `-p` mode meets the same denial. The toolkit adds no veto: it records the denial, keeps the evidence obtained and recovers a review from its valid receipt, so the denial stops progress only when an indispensable operation has no permitted alternative. |
+| PA-54 | The lock coordinates the toolkit's own writers only and refuses no direct operation: a user or an agent working on the worktree directly is unaffected, and `unlock` lets the user clear a stale lock. It is disclosed that no lock can attribute edits made outside the toolkit. |
+| PA-55 | Only the automatic path stops, and it names the checkpoint that keeps the worktree. The user can still inspect, restore or explicitly adopt the worktree and resume with `--from`, or run any operation directly (#450); automatic-recovery ambiguity is never a toolkit-wide veto. |
 
 ## Vetoes: conversion and parity baseline
 

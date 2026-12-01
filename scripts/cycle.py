@@ -64,6 +64,9 @@ from environment_recovery import (
 )
 from reroute import effect_snapshot, observe_publication, reconcile
 from quota_state import Handoffs
+from recovery_checkpoints import (
+    Checkpoints, ConcurrentWriter, RecoveryError, WriterLock, is_ancestor, worktree_root,
+)
 from jev_shadow import JevShadow, telemetry_fields as shadow_fields
 from router import (
     ProfileSelector,
@@ -270,6 +273,12 @@ class _StageRun:
     compose_consents: list[dict[str, Any]] = field(default_factory=list)
     #: The sandbox grants the latest attempt was dispatched with.
     sandbox_grants: tuple[str, ...] = ()
+    #: The worktree this stage checkpoints (#503), or None when it does not.
+    recovery_root: str | None = None
+    #: The quota checkpoint an automatic handoff continues from (#525).
+    checkpoint_handoff: dict[str, Any] | None = None
+    #: Each quota exhaustion of this stage: `executor/model until reset`.
+    quota_resets: list[str] = field(default_factory=list)
     #: The first routing and its signals, for the shadow.
     first: tuple[RoutingDecision, dict[str, object]] | None = None
     decision: RoutingDecision | None = None
@@ -308,6 +317,15 @@ class _Attempt:
     blocker: dict[str, Any] | None = None
     known_prerequisite: bool = False
     retry: bool = False
+    #: An operator adoption this attempt resumes (#503).
+    adoption: dict[str, Any] | None = None
+    #: The toolkit writer lock this attempt holds on its worktree.
+    writer_lock: WriterLock | None = None
+    #: The checkpoint taken before the dispatch, and the one after a stop.
+    baseline: dict[str, Any] | None = None
+    checkpoint: dict[str, Any] | None = None
+    #: The effect snapshot taken after a quota exhaustion, reused by its gate.
+    after: dict[str, Any] | None = None
 
     @property
     def target(self) -> Target:
@@ -537,15 +555,27 @@ class CycleRecorder:
             dispatch_kwargs=dispatch_kwargs,
         )
         run.frozen_identity = frozen_identity
+        run.recovery_root = self._recovery_root(run)
         # A primary, its fallback, and one rerun after a permission answer.
         for number in range(3):
             attempt = self._route_attempt(run, number)
             if attempt.decision.blocked:
                 self._record_blocked(run, attempt)
                 break
-            result = self._dispatch_attempt(run, attempt)
-            result = self._settle_attempt(run, attempt, result)
-            self._persist_attempt(run, attempt, result)
+            try:
+                if run.checkpoint_handoff is not None:
+                    self._check_checkpoint_handoff(run, attempt)
+                    if attempt.decision.blocked:
+                        self._record_blocked(run, attempt)
+                        break
+                    # The permission rerun reconciles the fallback's effects.
+                    run.checkpoint_handoff = None
+                result = self._dispatch_attempt(run, attempt)
+                result = self._settle_attempt(run, attempt, result)
+                self._persist_attempt(run, attempt, result)
+            finally:
+                if attempt.writer_lock is not None:
+                    self._release_writer(run, attempt.writer_lock)
             if not attempt.retry:
                 break
             run.parent_attempt_id = attempt.attempt_id
@@ -684,7 +714,174 @@ class CycleRecorder:
         attempt = _Attempt(number=number, signals=signals, eligible=eligible,
                            decision=decision)
         self._match_handoff(run, attempt)
+        self._acquire_writer(run, attempt)
         return attempt
+
+    # -- recovery checkpoints (#503) ------------------------------------------
+
+    def _recovery_root(self, run: _StageRun) -> str | None:
+        """The worktree a production writing stage checkpoints, if it has one."""
+        if (self.mode is not RoutingMode.PRODUCTION
+                or run.workspace_policy is not WorkspacePolicy.WORKSPACE_WRITE):
+            return None
+        try:
+            return worktree_root(run.dispatch_kwargs.get("cwd"))
+        except Exception:
+            return None
+
+    def _acquire_writer(self, run: _StageRun, attempt: _Attempt) -> None:
+        """One toolkit writer per worktree; a second one is refused before dispatch."""
+        if run.recovery_root is None or attempt.decision.blocked:
+            return
+        lock = WriterLock(run.recovery_root, {"cycle": self.cycle_id, "stage": run.role,
+                                              "repo": self.repo_id, "task": self.task_id})
+        try:
+            lock.acquire()
+        except ConcurrentWriter as error:
+            attempt.decision = replace(
+                attempt.decision, blocked=True, target=None,
+                reasons=attempt.decision.reasons + (
+                    f"{error}; a toolkit lock excludes other toolkit writers only and "
+                    "cannot attribute edits made outside the toolkit",))
+            return
+        except (OSError, RecoveryError) as error:
+            # A lock the toolkit cannot write is recorded, never a veto.
+            self._journal("failure", role=run.role, component="recovery",
+                          status="lock_unavailable", detail=str(error))
+            return
+        if lock.reclaimed is not None:
+            self._journal("stage_result", role=run.role, component="recovery",
+                          status="stale_lock_reclaimed",
+                          correlation={key: lock.reclaimed.get(key) for key in
+                                       ("pid", "host", "cycle", "evidence")})
+        attempt.writer_lock = lock
+
+    def _release_writer(self, run: _StageRun, lock: WriterLock) -> None:
+        """A release failure is journaled; it never masks the stage's own outcome."""
+        try:
+            lock.release()
+        except (OSError, RecoveryError) as error:
+            self._journal("failure", role=run.role, component="recovery",
+                          status="lock_release_failed", detail=f"{error}; lock {lock.path}")
+
+    def _checkpoint(self, run: _StageRun, attempt: _Attempt, kind: str) -> dict[str, Any] | None:
+        """Best effort: a checkpoint that cannot be taken is journaled, never a veto."""
+        if run.recovery_root is None:
+            return None
+        try:
+            row = Checkpoints(self.telemetry.path).capture(
+                run.recovery_root, repo=self.repo_id, task=self.task_id, cycle=self.cycle_id,
+                stage=run.role, kind=kind, attempt=attempt.attempt_id,
+                change_request=self.change_request_id)
+        except Exception as error:
+            self._journal("failure", role=run.role, attempt_id=attempt.attempt_id,
+                          component="recovery", status="checkpoint_failed", detail=str(error))
+            return None
+        self._journal("stage_result", role=run.role, attempt_id=attempt.attempt_id,
+                      component="recovery", status=f"checkpoint_{row['status']}",
+                      correlation={"checkpoint_id": row["id"], "kind": kind,
+                                   "parent_id": row.get("parent_id"), "head": row.get("head"),
+                                   "fingerprint": row.get("fingerprint"),
+                                   "excluded": len(row.get("exclusions") or []),
+                                   "unsupported": len(row.get("unsupported") or [])})
+        return row
+
+    def _check_checkpoint_handoff(self, run: _StageRun, attempt: _Attempt) -> None:
+        """The fallback starts only from the exact state its checkpoint recorded."""
+        checkpoint = run.checkpoint_handoff
+        assert checkpoint is not None
+        if run.recovery_root is None:
+            return
+        try:
+            state = Checkpoints(self.telemetry.path).verify(
+                run.recovery_root, checkpoint, repo=self.repo_id, task=self.task_id)
+        except Exception as error:
+            state = {"state": "unreadable", "problems": [str(error)]}
+        if state["state"] != "matches":
+            attempt.decision = replace(
+                attempt.decision, blocked=True, target=None,
+                reasons=attempt.decision.reasons + (
+                    f"the worktree is not the quota checkpoint {checkpoint['id']}: "
+                    f"{state['state']} {', '.join(state.get('problems') or [])}".rstrip()
+                    + "; inspect or adopt it with recovery_checkpoints.py",))
+
+    def _checkpoint_gate(self, run: _StageRun, attempt: _Attempt,
+                         result: DispatchResult) -> tuple[str, str] | None:
+        """#525: a quota stop of a writing stage hands its worktree to the fallback.
+
+        Only from a complete checkpoint of a finished process whose starting
+        state was known, whose HEAD only moved forward and whose remote and
+        publications did not change. None keeps the #205 reconciliation.
+        """
+        checkpoint = attempt.checkpoint
+        if result.failure_code != "quota" or run.recovery_root is None or checkpoint is None:
+            return None
+        if checkpoint["status"] != "complete":
+            return "stop", "checkpoint_incomplete"
+        before = attempt.before
+        after = attempt.after if attempt.after is not None else self._effect_snapshot(run)
+        if before is None or after is None or before.get("workspace") is None:
+            return "stop", "evidence_unavailable"
+        known_start = (not before["dirty"] or attempt.handoff is not None
+                       or attempt.adoption is not None
+                       or (attempt.baseline is not None and attempt.baseline["status"] == "complete"))
+        if not known_start:
+            return "stop", "dirty_workspace"
+        if not is_ancestor(run.recovery_root, before["workspace"]["head"], checkpoint["head"]):
+            return "stop", "workspace_changed"
+        action, reason = reconcile({**before, "dirty": False, "workspace": None},
+                                   {**after, "dirty": False, "workspace": None})
+        if action != "reroute":
+            return action, reason
+        return "reroute", "checkpoint_handoff"
+
+    def _hand_over(self, run: _StageRun, attempt: _Attempt, fallback: Target,
+                   exhaustion_expiry: str | None) -> None:
+        """Record the automatic handoff and tell the fallback what it continues."""
+        checkpoint = attempt.checkpoint
+        assert checkpoint is not None
+        run.checkpoint_handoff = checkpoint
+        before = attempt.before or {}
+        start_head = (before.get("workspace") or {}).get("head")
+        local_commits = 0
+        try:
+            from executors import _git_output
+            root = run.recovery_root
+            if root and start_head and checkpoint["head"] and start_head != checkpoint["head"]:
+                local_commits = int(_git_output(root, "rev-list", "--count",
+                                                f"{start_head}..{checkpoint['head']}") or 0)
+        except Exception:
+            local_commits = 0
+        self._journal("stage_result", role=run.role, attempt_id=attempt.attempt_id,
+                      component="recovery", status="quota_handoff",
+                      correlation={"checkpoint_id": checkpoint["id"], "ref": checkpoint["ref"],
+                                   "original_executor": attempt.target.executor,
+                                   "original_model": attempt.target.model,
+                                   "destination_executor": fallback.executor,
+                                   "destination_model": fallback.model,
+                                   "start_head": start_head, "head": checkpoint["head"],
+                                   "local_commits": local_commits,
+                                   "dirty": (attempt.after or {}).get("dirty"),
+                                   "fingerprint": checkpoint["fingerprint"],
+                                   "exhausted_until": exhaustion_expiry})
+        run.task += (
+            "\n\nQuota checkpoint handoff: the previous executor of this stage ran out of "
+            "quota. Continue in this same worktree from its exact state; inspect the "
+            "existing commits and the staged, unstaged and untracked changes before "
+            "editing, keep correct partial work, and do not reset or overwrite it. "
+            f"Checkpoint: {checkpoint['id']}; original executor: {attempt.target.executor}; "
+            f"continuing executor: {fallback.executor}; local commits since the stage "
+            f"started: {local_commits}; worktree SHA-256: {checkpoint['fingerprint']}. "
+            "This handoff is not functional verification and skips no required check.")
+
+    def _consume_checkpoints(self, run: _StageRun) -> None:
+        if run.recovery_root is None:
+            return
+        try:
+            Checkpoints(self.telemetry.path).consume(
+                repo=self.repo_id, task=self.task_id, workspace=run.recovery_root)
+        except (OSError, sqlite3.Error):
+            pass
 
     def _route(self, run: _StageRun, candidates: frozenset[str],
                signals: dict[str, object]) -> RoutingDecision:
@@ -831,17 +1028,35 @@ class CycleRecorder:
         """Find the quota handoff a resumed stage continues, or block it."""
         decision = attempt.decision
         if not (attempt.number == 0 and run.role == self.started_from
-                and self.started_from != "implement"
                 and self.mode is RoutingMode.PRODUCTION
                 and run.dispatch_kwargs.get("cwd") and not decision.blocked):
             return
+        from executors import _git_output, _workspace_fingerprint
+        cwd = run.dispatch_kwargs["cwd"]
+        workspace = None
         try:
-            from executors import _git_output, _workspace_fingerprint
-            cwd = run.dispatch_kwargs["cwd"]
+            # Adoptions exist only for a Git worktree the toolkit can lock.
+            if run.recovery_root is not None:
+                workspace = _workspace_fingerprint(cwd)
+                # Explicit adoption also covers a clean tree with local commits.
+                # Consume it even when no dirty-worktree provenance is needed.
+                attempt.adoption = Checkpoints(self.telemetry.path).match_adoption(
+                    repo=self.repo_id, task=self.task_id, stage=run.role,
+                    change_request=self.change_request_id, workspace=workspace)
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+            # The optional adoption lookup is recorded, never a veto (#450).
+            self._journal("failure", role=run.role, component="recovery",
+                          status="adoption_lookup_failed", detail=str(error))
+        if attempt.adoption is not None or run.role == "implement":
+            # Without an adoption, keep implement --continue's behavior.
+            return
+        try:
             if _git_output(cwd, "status", "--porcelain", "--untracked-files=all"):
+                if workspace is None:
+                    workspace = _workspace_fingerprint(cwd)
                 attempt.handoff = Handoffs(self.telemetry.path).match(
                     repo=self.repo_id, task=self.task_id, stage=run.role,
-                    pr=self.change_request_id, workspace=_workspace_fingerprint(cwd),
+                    pr=self.change_request_id, workspace=workspace,
                     destination=decision.target)
         except (OSError, ValueError, sqlite3.Error) as error:
             attempt.decision = replace(decision, blocked=True, target=None,
@@ -882,6 +1097,8 @@ class CycleRecorder:
                           and self.mode is not RoutingMode.CALIBRATION else None)
         if attempt.handoff is not None:
             self._claim_handoff(run, attempt, attempt.handoff)
+        if attempt.adoption is not None:
+            self._claim_adoption(run, attempt.adoption)
         permission_context, grant_kwargs = self._permission_context(run, attempt)
         if self.consent is not None and target.executor == "codex":
             import stage_permissions as sp
@@ -931,6 +1148,29 @@ class CycleRecorder:
                                    "destination_executor": attempt.target.executor,
                                    "fingerprint": handoff["fingerprint"],
                                    "provenance": handoff["provenance"]})
+
+    def _claim_adoption(self, run: _StageRun, adoption: dict[str, Any]) -> None:
+        """Consume an operator adoption once, against the worktree as it is now."""
+        try:
+            Checkpoints(self.telemetry.path).consume_adoption(
+                adoption, by=f"{self.cycle_id}/{run.role}")
+        except (OSError, RecoveryError, sqlite3.Error, subprocess.SubprocessError) as error:
+            raise CycleError(str(error)) from error
+        run.task += (
+            "\n\nOperator-adopted worktree resume: an operator inspected and adopted the "
+            "existing staged, unstaged and untracked changes after checkpoint "
+            f"{adoption['checkpoint_id']}. Inspect them before editing and do not reset or "
+            f"overwrite them. Worktree SHA-256: {adoption['fingerprint']}; provenance: "
+            "operator_adopted. This is not executor authorship, grants nothing and is not "
+            "functional verification.")
+        self._journal("stage_result", role=run.role, component="recovery",
+                      status="adoption_consumed",
+                      correlation={"adoption_id": adoption["id"],
+                                   "checkpoint_id": adoption["checkpoint_id"],
+                                   "adopted_checkpoint_id": adoption["adopted_checkpoint_id"],
+                                   "operator": adoption["operator"],
+                                   "fingerprint": adoption["fingerprint"],
+                                   "provenance": "operator_adopted"})
 
     def _permission_context(self, run: _StageRun,
                             attempt: _Attempt) -> tuple[str, dict[str, Any]]:
@@ -1026,6 +1266,8 @@ class CycleRecorder:
             relationship=attempt.relationship,
         )
         attempt.attempt_id = attempt_id
+        # The attempt's intent and starting state are durable before it edits.
+        attempt.baseline = self._checkpoint(run, attempt, "baseline")
         if self.registry.get(target.executor).completes_work:
             self.telemetry.update_dispatch_attempt(
                 attempt_id, {"lifecycle_state": "running"},
@@ -1070,6 +1312,8 @@ class CycleRecorder:
         run.result = result
         if attempt.attempt_id is not None:
             run.attempts.append((decision, result))
+            # Whatever the interrupted attempt left is kept for an explicit recovery.
+            attempt.checkpoint = self._checkpoint(run, attempt, "interrupted")
         run.rows.append(self._record(
             run.role, decision, result, attempt.signals, attempt_id=attempt.attempt_id,
             parent_attempt_id=run.parent_attempt_id, relationship=attempt.relationship,
@@ -1096,6 +1340,7 @@ class CycleRecorder:
         elif (result.outcome is DispatchOutcome.SUCCEEDED
                 and self.mode is RoutingMode.PRODUCTION):
             self._clear_quota(attempt)
+            self._consume_checkpoints(run)
         return self._consent_answer(run, attempt, result)
 
     @staticmethod
@@ -1130,6 +1375,9 @@ class CycleRecorder:
             return "reroute", "not_started"
         if not run.writes and not run.publishes:
             return "reroute", "no_effects"
+        gate = self._checkpoint_gate(run, attempt, result)
+        if gate is not None:
+            return gate
         return reconcile(attempt.before, self._effect_snapshot(run))
 
     def _unsupported_effort(self, run: _StageRun, attempt: _Attempt,
@@ -1387,7 +1635,13 @@ class CycleRecorder:
                                reroute_error_code=result.failure_code,
                                reroute_start_state=result.start_state)
         attempt.retry = action == "reroute"
+        if result.failure_code == "quota" and self.mode is RoutingMode.PRODUCTION:
+            run.quota_resets.append(
+                f"{target.executor}/{target.model} until "
+                f"{exhaustion_expiry or 'an unknown reset (explicit operator retry required)'}")
         if attempt.retry:
+            if reason == "checkpoint_handoff" and fallback is not None:
+                self._hand_over(run, attempt, fallback, exhaustion_expiry)
             run.fallback_decision = replace(
                 decision, target=fallback, used_fallback=True,
                 reasons=decision.reasons + (f"stage fallback after {result.failure_code}",),
@@ -1399,6 +1653,12 @@ class CycleRecorder:
             }
             return result
         detail = f"{redact(result.detail) if result.failure_code == 'quota' else result.detail}; reroute stopped: {reason}"
+        if len(run.quota_resets) > 1:
+            detail += ("; every executor of this stage is out of quota: "
+                       + "; ".join(run.quota_resets))
+        if attempt.checkpoint is not None:
+            detail += (f"; worktree kept in recovery checkpoint {attempt.checkpoint['id']} "
+                       f"({attempt.checkpoint['status']})")
         if (result.failure_code == "quota"
                 and self.mode is RoutingMode.PRODUCTION):
             if exhaustion_expiry and reset_reported:
@@ -1437,15 +1697,31 @@ class CycleRecorder:
                           correlation={"expires_at": exhaustion_expiry,
                                        "ambiguity": "reset_time_ambiguous" if exhaustion_expiry is None else None})
             before = attempt.before
-            after = self._effect_snapshot(run) if self.change_request_id else None
+            finished = (result.process_exited and not result.asynchronous
+                        and not result.needs_human_action)
+            # The exact worktree is durable before anything decides about it.
+            if finished and attempt.attempt_id is not None:
+                attempt.checkpoint = self._checkpoint(run, attempt, "quota_handoff")
+            after = (self._effect_snapshot(run)
+                     if self.change_request_id or attempt.checkpoint is not None else None)
+            attempt.after = after
+            # Local commits since the start count as the stage's own only with
+            # a complete checkpoint of the state they lead to (#525).
+            advanced = (attempt.checkpoint is not None and run.recovery_root is not None
+                        and attempt.checkpoint["status"] == "complete"
+                        and before is not None and after is not None
+                        and before.get("workspace") and after.get("workspace")
+                        and after["workspace"]["head"] == attempt.checkpoint["head"]
+                        and is_ancestor(run.recovery_root, before["workspace"]["head"],
+                                        after["workspace"]["head"]))
             # Only a finished executor with a clean initial tree,
             # or a validated prior ownership record, can own edits.
-            if (result.process_exited and not result.asynchronous
-                    and not result.needs_human_action and fallback is not None
+            if (finished and fallback is not None
                     and before is not None and after is not None
-                    and (not before["dirty"] or attempt.handoff is not None)
+                    and (not before["dirty"] or attempt.handoff is not None
+                         or attempt.adoption is not None)
                     and after["dirty"]
-                    and before["workspace"]["head"] == after["workspace"]["head"]
+                    and (before["workspace"]["head"] == after["workspace"]["head"] or advanced)
                     and reconcile({**before, "dirty": False},
                                   {**after, "dirty": False, "workspace": before["workspace"]})[0] == "reroute"):
                 record_id = Handoffs(self.telemetry.path).record(
@@ -1863,6 +2139,12 @@ class CycleRecorder:
 
     def close(self, final_status: str, **fields) -> int:
         """Record how the cycle ended, with the rounds it took."""
+        try:
+            # Retention is lifecycle-based: a consumed checkpoint of a closed
+            # cycle becomes prunable; nothing is deleted here (#503).
+            Checkpoints(self.telemetry.path).mark_cycle_terminal(self.cycle_id)
+        except (OSError, sqlite3.Error):
+            pass
         return self.telemetry.record_stage(
             self.repo_id, self.task_id, "coordinate",
             iteration=self.iteration, status=final_status,
