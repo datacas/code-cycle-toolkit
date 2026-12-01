@@ -66,6 +66,14 @@ separately (a file staged once and edited again keeps both), untracked files
 that are not ignored, deletions, Git-representable modes, symlinks (their target
 text, never dereferenced), and submodules by gitlink SHA only.
 
+Changed regular files are stored unfiltered, so the checkpoint holds the bytes
+on disk and not what a clean filter or line-ending conversion
+(`core.autocrlf`, `text`, `eol`, `filter`) would store. `restore` writes those
+bytes back after Git's checkout and recreates a symlink that Git checked out
+as a file (`core.symlinks=false`); where the platform refuses to create the
+link, the file Git wrote stays and `restore` reports `matches: false`. Both
+settings are Git for Windows defaults.
+
 Never captured: ignored files, sockets, devices and FIFOs, and secrets.
 Reported as unsupported: dirty submodules, nested repositories, unmerged index
 entries, and content that changed while the checkpoint was being taken.

@@ -527,6 +527,7 @@ class Checkpoints:
             raise RecoveryError("restore needs a clean worktree; nothing was changed")
         _git(root, "read-tree", "-m", "-u", row["head"], row["worktree_tree"])
         _git(root, "read-tree", row["index_tree"])
+        _restore_exact(root, row["head"], row["index_tree"], row["worktree_tree"])
         after = fingerprint(root)
         return {"restored": row["id"], "fingerprint": after["fingerprint"] if after else None,
                 "matches": bool(after and after["fingerprint"] == row["fingerprint"])}
@@ -715,6 +716,7 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
                 "fingerprint": before["fingerprint"] if before else None}
     revert: list[str] = []      # staged secret content, put back to HEAD's
     worktree: list[str] = []    # paths whose worktree state is captured
+    regular: list[str] = []     # those that are regular files, stored unfiltered
     for entry in entries:
         path = entry["path"]
         if entry["kind"] == "untracked" and path.endswith("/"):
@@ -737,9 +739,13 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
                 revert.append(path)
             continue
         unstaged = entry["kind"] == "untracked" or entry["xy"][1] != "."
-        if not unstaged:
-            continue
         full = os.path.join(root, path)
+        if not unstaged:
+            # Staged only: the index already holds it, cleaned. Its exact
+            # bytes replace that blob when they are safe to store.
+            if _scannable(full):
+                regular.append(path)
+            continue
         try:
             info = os.lstat(full)
         except FileNotFoundError:
@@ -761,6 +767,7 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
             if _holds_credential(data):
                 exclusions.append({"path": path, "reason": "secret_content"})
                 continue
+            regular.append(path)
         elif stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode):
             pass  # a symlink is its target text; a directory here is a submodule
         else:
@@ -796,6 +803,7 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
         if worktree:
             _git(root, "update-index", "-z", "--add", "--remove", "--stdin", env=work_env,
                  input=b"\0".join(p.encode("utf-8", "surrogateescape") for p in worktree) + b"\0")
+            _store_unfiltered(root, work_env, regular)
         worktree_tree = _out(root, "write-tree", env=work_env)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -807,6 +815,89 @@ def _capture_content(root: str, head: str | None, patterns: tuple[str, ...],
             "exclusions": exclusions, "unsupported": unsupported,
             "complete": not relevant and not unsupported,
             "fingerprint": after["fingerprint"] if after else None}
+
+
+_FILE_MODES = {"100644", "100755"}
+
+
+def _scannable(full: str) -> bool:
+    """Whether `full` is a regular file whose content holds no known credential."""
+    try:
+        info = os.lstat(full)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SCAN_BYTES:
+            return False
+        with open(full, "rb") as handle:
+            return not _holds_credential(handle.read(MAX_SCAN_BYTES + 1))
+    except OSError:
+        return False
+
+
+def _store_unfiltered(root: str, env: dict, paths: list[str]) -> None:
+    """Replace the blobs `update-index` cleaned with the files' exact bytes.
+
+    Line-ending conversion and clean filters (`core.autocrlf`, `text`, `eol`,
+    `filter`) rewrite content on its way into the object store, so a checkout
+    would not give the same bytes back. The index entry keeps the mode Git
+    chose; only its blob is replaced, and only when the two differ.
+    """
+    if not paths:
+        return
+    wanted = set(paths)
+    modes: dict[str, tuple[str, str]] = {}
+    for record in _git(root, "ls-files", "-s", "-z", env=env).stdout.split(b"\0"):
+        meta, _, name = record.partition(b"\t")
+        path = name.decode("utf-8", "surrogateescape")
+        if path in wanted:
+            mode, sha, _stage = meta.decode().split(" ")
+            modes[path] = (mode, sha)
+    lines = []
+    for path in paths:
+        mode, cleaned = modes.get(path, ("", ""))
+        if mode not in _FILE_MODES:
+            continue
+        exact = _out(root, "hash-object", "-w", "--no-filters", "--",
+                     os.path.join(root, path))
+        if exact != cleaned:
+            lines.append(f"{mode} {exact}\t".encode() + path.encode("utf-8", "surrogateescape"))
+    if lines:
+        _git(root, "update-index", "-z", "--index-info", env=env, input=b"\0".join(lines) + b"\0")
+
+
+def _restore_exact(root: str, head: str, index_tree: str, tree: str) -> None:
+    """Give every restored file the checkpoint's exact bytes and link type.
+
+    The checkout that recreated the worktree applies the repository's smudge
+    side: `core.autocrlf` turns LF into CRLF, and `core.symlinks=false` writes
+    a link as a file holding its target. Both are Git for Windows defaults. A
+    link the platform refuses to create stays the file Git wrote.
+
+    Covers every path the checkpoint captured: what differs from HEAD, and
+    what differs from the staged state even when it equals HEAD.
+    """
+    captured: dict[bytes, tuple[str, str]] = {}
+    for base in (head, index_tree):
+        fields = _git(root, "diff-tree", "-r", "-z", "--no-renames", base, tree).stdout.split(b"\0")
+        for meta, name in zip(fields[0::2], fields[1::2]):
+            _old_mode, mode, _old_sha, sha, _status_code = meta.decode().lstrip(":").split(" ")
+            captured[name] = (mode, sha)
+    for name, (mode, sha) in captured.items():
+        full = os.path.join(root, name.decode("utf-8", "surrogateescape"))
+        if mode in _FILE_MODES:
+            data = _git(root, "cat-file", "blob", sha).stdout
+            with open(full, "rb") as handle:
+                same = handle.read() == data
+            if not same:
+                with open(full, "r+b") as handle:   # in place: the mode is kept
+                    handle.write(data)
+                    handle.truncate()
+        elif mode == "120000" and not os.path.islink(full):
+            target = _git(root, "cat-file", "blob", sha).stdout
+            os.remove(full)
+            try:
+                os.symlink(os.fsdecode(target), full)
+            except (OSError, NotImplementedError):
+                with open(full, "wb") as handle:
+                    handle.write(target)
 
 
 def _commit(root: str, head: str | None, content: dict, metadata: dict) -> str:

@@ -108,6 +108,39 @@ class CaptureAndRestoreTests(RepositoryCase):
         # Ignored artifacts were never part of it.
         self.assertFalse((self.cwd / "build").exists())
 
+    def test_restore_is_byte_exact_under_line_ending_conversion(self):
+        # Git for Windows ships core.autocrlf=true: a checkout would rewrite LF.
+        self.git("config", "core.autocrlf", "true")
+        self.reset()
+        self.edit()
+        (self.cwd / "crlf.txt").write_bytes(b"dos\r\nmixed\n")
+        before = self.fingerprint()
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        self.reset()
+        restored = self.store.restore(str(self.cwd), row)
+        self.assertTrue(restored["matches"], restored)
+        self.assertEqual(before, self.fingerprint())
+        self.assertEqual(b"unstaged after staged\xff\n", (self.cwd / "one.txt").read_bytes())
+        self.assertEqual(b"unstaged only\n", (self.cwd / "two.txt").read_bytes())
+        self.assertEqual(b"dos\r\nmixed\n", (self.cwd / "crlf.txt").read_bytes())
+        self.assertEqual(bytes(range(256)), (self.cwd / "new.bin").read_bytes())
+
+    def test_restore_matches_when_git_cannot_check_out_symlinks(self):
+        # Git for Windows ships core.symlinks=false: a link is checked out as a file.
+        self.git("config", "core.symlinks", "false")
+        self.edit()
+        if not (self.cwd / "link").is_symlink():
+            self.skipTest("this platform cannot create a symlink")
+        before = self.fingerprint()
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        self.reset()
+        restored = self.store.restore(str(self.cwd), row)
+        self.assertTrue(restored["matches"], restored)
+        self.assertEqual(before, self.fingerprint())
+        self.assertEqual("one.txt", os.readlink(self.cwd / "link"))
+
     def test_restore_never_overwrites_a_dirty_worktree(self):
         self.edit()
         row = self.capture()
