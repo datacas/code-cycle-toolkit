@@ -126,6 +126,58 @@ class CaptureAndRestoreTests(RepositoryCase):
         self.assertEqual(b"dos\r\nmixed\n", (self.cwd / "crlf.txt").read_bytes())
         self.assertEqual(bytes(range(256)), (self.cwd / "new.bin").read_bytes())
 
+    def test_fully_staged_state_restores_exact_bytes(self):
+        self.git("config", "core.autocrlf", "true")
+        (self.cwd / "one.txt").write_bytes(b"staged lf\nonly\n")
+        (self.cwd / "added.txt").write_bytes(b"new\r\nmixed\n")
+        self.git("add", "-A")
+        before = self.fingerprint()
+        staged = self.git("diff", "--cached", "--raw", "--no-abbrev")
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        self.reset()
+        restored = self.store.restore(str(self.cwd), row)
+        self.assertTrue(restored["matches"], restored)
+        self.assertEqual(before, self.fingerprint())
+        self.assertEqual(staged, self.git("diff", "--cached", "--raw", "--no-abbrev"))
+        self.assertEqual(b"staged lf\nonly\n", (self.cwd / "one.txt").read_bytes())
+        self.assertEqual(b"new\r\nmixed\n", (self.cwd / "added.txt").read_bytes())
+
+    @unittest.skipIf(os.name == "nt", "the filter fixture needs a POSIX shell")
+    def test_a_filter_driver_keeps_its_cleaned_blob(self):
+        # What a clean filter keeps out of the object store stays out of it.
+        self.git("config", "filter.upper.clean", "tr a-z A-Z")
+        self.git("config", "filter.upper.smudge", "tr A-Z a-z")
+        (self.cwd / ".gitattributes").write_bytes(b"*.enc filter=upper\n")
+        (self.cwd / "data.enc").write_bytes(b"plain text\n")
+        (self.cwd / "kept.enc").write_bytes(b"staged text\n")
+        self.git("add", "kept.enc")
+        before = self.fingerprint()
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        for name, stored in (("data.enc", "PLAIN TEXT"), ("kept.enc", "STAGED TEXT")):
+            self.assertEqual(stored, self.git("cat-file", "blob", f"{row['worktree_tree']}:{name}"))
+        self.reset()
+        restored = self.store.restore(str(self.cwd), row)
+        self.assertTrue(restored["matches"], restored)
+        self.assertEqual(before, self.fingerprint())
+        self.assertEqual(b"plain text\n", (self.cwd / "data.enc").read_bytes())
+        self.assertEqual(b"staged text\n", (self.cwd / "kept.enc").read_bytes())
+
+    def test_a_checkpoint_without_exact_blobs_keeps_gits_checkout(self):
+        # A checkpoint that does not declare unfiltered blobs is never rewritten.
+        self.git("config", "core.autocrlf", "true")
+        (self.cwd / "two.txt").write_bytes(b"unstaged only\n")
+        row = self.capture()
+        self.reset()
+        with patch.object(rc, "_metadata", return_value={
+                key: row[column] for key, column in (
+                    ("id", "id"), ("repo", "repo_id"), ("task", "task_id"), ("stage", "stage"),
+                    ("head", "head"), ("workspace", "workspace"),
+                    ("index_tree", "index_tree"), ("worktree_tree", "worktree_tree"))}):
+            self.store.restore(str(self.cwd), row)
+        self.assertEqual(b"unstaged only\r\n", (self.cwd / "two.txt").read_bytes())
+
     def test_restore_matches_when_git_cannot_check_out_symlinks(self):
         # Git for Windows ships core.symlinks=false: a link is checked out as a file.
         self.git("config", "core.symlinks", "false")

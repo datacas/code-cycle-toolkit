@@ -67,12 +67,18 @@ that are not ignored, deletions, Git-representable modes, symlinks (their target
 text, never dereferenced), and submodules by gitlink SHA only.
 
 Changed regular files are stored unfiltered, so the checkpoint holds the bytes
-on disk and not what a clean filter or line-ending conversion
-(`core.autocrlf`, `text`, `eol`, `filter`) would store. `restore` writes those
-bytes back after Git's checkout and recreates a symlink that Git checked out
-as a file (`core.symlinks=false`); where the platform refuses to create the
-link, the file Git wrote stays and `restore` reports `matches: false`. Both
-settings are Git for Windows defaults.
+on disk and not what line-ending or encoding conversion (`core.autocrlf`,
+`text`, `eol`, `working-tree-encoding`, `ident`) would store. `restore` writes
+those bytes back after Git's checkout and recreates a symlink that Git checked
+out as a file (`core.symlinks=false`). Both settings are Git for Windows
+defaults. Where the platform refuses to create the link or a file cannot be
+rewritten, what Git checked out stays and `restore` reports `matches: false`.
+
+A path with a `filter` driver (Git LFS, an encrypting filter) is the
+exception: it keeps the blob its clean filter produced, so content the driver
+keeps out of the object store stays out, and the driver's smudge filter
+restores it. The same holds for a staged-only file that is unreadable or
+larger than 32 MiB. The checkpoint commit names those paths in `filtered`.
 
 Never captured: ignored files, sockets, devices and FIFOs, and secrets.
 Reported as unsupported: dirty submodules, nested repositories, unmerged index
