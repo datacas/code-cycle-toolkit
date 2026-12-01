@@ -1938,6 +1938,7 @@ class CycleRecorder:
                                       "--allowedTools and permissions.allow/deny (including managed settings)"),
                               correlation={"tool_use_id": denial.get("tool_use_id"), "layer": "claude_permission"})
         from command_permissions import _result_block
+        from stage_permissions import MCP_TOOL_PREFIX
         result_block = _result_block(result.agent_output)
         runtime_record = result_block[2].get("reconciliation") if result_block else None
         reconciled = isinstance(runtime_record, dict) and runtime_record.get("reconciled") is True
@@ -1953,7 +1954,10 @@ class CycleRecorder:
                                            "stage": record.get("stage")})
                 if (self.consent is not None and self.consent.prompt is None and not reconciled
                         and not record.get("worked_around")
-                        and record.get("class") != "unverifiable_check"):
+                        and record.get("class") != "unverifiable_check"
+                        # An inherited MCP tool is a host limit the toolkit can
+                        # neither grant nor deny (#486, #550): no question.
+                        and not str(record.get("tool") or "").startswith(MCP_TOOL_PREFIX)):
                     # No human channel (`--detach`, no terminal): the refusal is a
                     # denial that grants nothing, and the question it would have
                     # raised is asked afterwards from the decisions record (#464).
