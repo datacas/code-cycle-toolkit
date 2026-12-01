@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cycle as cy  # noqa: E402
 import executors as ex  # noqa: E402
+import grants  # noqa: E402
 import recovery_checkpoints as rc  # noqa: E402
 import router  # noqa: E402
 from cycle_journal import Journal  # noqa: E402
@@ -170,6 +171,42 @@ class AutomaticHandoffTests(QuotaHandoffCase):
     def test_ac2_resolve_with_unpushed_local_commits(self):
         self.assert_handoff("resolve", "384")
 
+    def test_permission_rerun_checks_fallback_effects_only(self):
+        primary = self.exhausted("codex")
+        blocker = {
+            "kind": "sandbox_local_access", "command": "docker info",
+            "error": "sandbox denied access to /var/run/docker.sock",
+            "attempted": ["checked socket availability"], "requires_human": False,
+        }
+
+        class RestrictedOnce(ScriptedAdapter):
+            def dispatch(self, target, task, **kw):
+                result = super().dispatch(target, task, **kw)
+                if len(self.dispatched) == 1:
+                    return ex.DispatchResult(
+                        result.outcome, self.name, target, start_state="started",
+                        process_exited=True,
+                        agent_output="ORCHESTRATION_RESULT\n" + json.dumps(
+                            {"status": "BLOCKED", "environment_blocker": blocker})
+                        + "\nEND_ORCHESTRATION_RESULT")
+                return result
+
+        fallback = RestrictedOnce("claude")
+        consent = grants.ConsentBroker(
+            "owner/repo", platform="linux", store=grants.ConsentStore(self.root / "consents.json"),
+            prompt=lambda question: "cycle",
+        )
+        recorder = self.recorder([primary, fallback], consent=consent)
+        with patch.object(rc.Checkpoints, "verify", autospec=True,
+                          side_effect=rc.Checkpoints.verify) as verify:
+            outcome = recorder.stage("implement", "work", cwd=str(self.cwd))
+        self.assertTrue(outcome.succeeded, outcome.result and outcome.result.detail)
+        self.assertEqual((1, 2), (len(primary.dispatched), len(fallback.dispatched)))
+        self.assertEqual(1, verify.call_count)
+        self.assertEqual("quota_handoff", verify.call_args.args[2]["kind"])
+        self.assertEqual(["codex", "claude", "claude"],
+                         [row["executor"] for row in self.rows("dispatch_attempts")])
+
     def test_ac3_both_executors_exhausted_stop_names_both_resets(self):
         primary = self.exhausted("codex", self.commit_and_edit,
                                  "quota exceeded; resets 2026-12-01 10:00 UTC")
@@ -259,6 +296,8 @@ class AutomaticHandoffTests(QuotaHandoffCase):
         self.assertTrue(outcome.decision.blocked)
         self.assertIn("is not the quota checkpoint", outcome.decision.explain())
         self.assertEqual(b"an external editor\n", (self.cwd / "two.py").read_bytes())
+        lock = rc.WriterLock(str(self.cwd), {}).acquire()
+        lock.release()
 
     def test_without_a_worktree_the_reconciliation_is_unchanged(self):
         primary = self.exhausted("codex")

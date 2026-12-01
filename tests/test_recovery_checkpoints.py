@@ -363,6 +363,8 @@ class IntegrityTests(RepositoryCase):
         self.git("update-ref", self.row["ref"], self.row["commit_sha"])
         corrupt = {**self.row, "index_tree": "0" * 40}
         self.assertIn("corrupt_metadata", self.store.verify(str(self.cwd), corrupt)["problems"])
+        wrong_fingerprint = {**self.row, "fingerprint": "0" * 64}
+        self.assertIn("corrupt_metadata", self.store.verify(str(self.cwd), wrong_fingerprint)["problems"])
         self.assertIn("corrupt_metadata", self.store.verify(
             str(self.cwd), {**self.row, "schema_version": 99})["problems"])
         self.assertEqual(before, self.fingerprint())
@@ -395,6 +397,28 @@ class IntegrityTests(RepositoryCase):
 
 
 class CrashInjectionTests(RepositoryCase):
+    def test_legacy_pending_checkpoint_keeps_its_objects_without_claiming_a_match(self):
+        self.edit()
+        commit = rc._commit
+
+        def legacy_commit(root, head, content, metadata):
+            return commit(root, head, content,
+                          {key: value for key, value in metadata.items() if key != "fingerprint"})
+
+        with patch.object(rc, "_commit", side_effect=legacy_commit):
+            with patch.object(rc.Checkpoints, "_finish", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.capture()
+
+        row, = self.store.reconcile_pending(str(self.cwd))
+        verification = self.store.verify(str(self.cwd), row)
+        self.assertIn({"reason": "fingerprint_unrecorded"}, row["unsupported"])
+        self.assertEqual([], verification["problems"])
+        self.assertEqual("fingerprint_changed", verification["state"])
+        self.reset()
+        self.store.restore(str(self.cwd), row)
+        self.assertEqual(b"unstaged after staged\xff\n", (self.cwd / "one.txt").read_bytes())
+
     def test_crash_before_objects_after_objects_and_after_ref(self):
         self.edit()
         before = self.fingerprint()
@@ -450,8 +474,11 @@ class CrashInjectionTests(RepositoryCase):
         self.assertEqual(["pending"], [row["status"] for row in self.rows()])
         settled = self.store.reconcile_pending(str(self.cwd))
         self.assertEqual("complete", settled[0]["status"])
+        self.assertEqual(self.fingerprint(), settled[0]["fingerprint"])
+        self.assertEqual("matches", self.store.verify(str(self.cwd), settled[0])["state"])
         self.reset()
         self.assertEqual([], self.store.verify(str(self.cwd), settled[0])["problems"])
+        self.assertEqual("fingerprint_changed", self.store.verify(str(self.cwd), settled[0])["state"])
         self.store.restore(str(self.cwd), settled[0])
 
 
@@ -656,6 +683,18 @@ class AdoptionTests(RepositoryCase):
 
 
 class RetentionTests(RepositoryCase):
+    def test_interrupted_checkpoint_requires_explicit_prune_after_consumption(self):
+        self.edit()
+        row = self.capture(kind="interrupted")
+        self.assertEqual([], self.store.prune(dry_run=True))
+        self.store.consume(repo="owner/repo", task="503", workspace=row["workspace"])
+        self.assertEqual([], self.store.prune(dry_run=True))
+        self.store.mark_cycle_terminal(row["cycle_id"])
+        self.assertEqual([row["id"]], [item["id"] for item in self.store.prune(dry_run=True)])
+        self.assertIn(row["ref"], self.git("for-each-ref", "refs/code-cycle/"))
+        self.assertEqual("pruned", self.store.prune()[0]["action"])
+        self.assertNotIn(row["ref"], self.git("for-each-ref", "refs/code-cycle/"))
+
     def test_prune_is_lifecycle_based_dry_run_and_idempotent(self):
         self.edit()
         active = self.capture(kind="baseline", cycle="cycle-active")

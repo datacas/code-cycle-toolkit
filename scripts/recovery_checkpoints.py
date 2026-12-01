@@ -407,6 +407,7 @@ class Checkpoints:
                         "index_tree": content["index_tree"],
                         "worktree_tree": content["worktree_tree"],
                         "content_digest": digest, "status": status,
+                        "fingerprint": content["fingerprint"],
                         # Blobs are the files' exact bytes, except these paths.
                         "unfiltered": True, "filtered": content["filtered"],
                         "emulated_symlinks": content["emulated_symlinks"],
@@ -451,13 +452,15 @@ class Checkpoints:
                           check=False).stdout.decode().strip()
             metadata = _metadata(root, commit) if commit else None
             if metadata is not None and metadata.get("id") == row["id"]:
+                unsupported = metadata.get("unsupported") or []
+                if "fingerprint" not in metadata:
+                    unsupported = [*unsupported, {"reason": "fingerprint_unrecorded"}]
                 self._finish(row["id"], status=metadata.get("status", "incomplete"), ref=ref,
                              commit_sha=commit, index_tree=metadata.get("index_tree"),
                              worktree_tree=metadata.get("worktree_tree"),
                              content_digest=metadata.get("content_digest"),
-                             fingerprint=None, exclusions=metadata.get("exclusions") or [],
-                             unsupported=(metadata.get("unsupported") or [])
-                             + [{"reason": "fingerprint_unrecorded"}])
+                             fingerprint=metadata.get("fingerprint"),
+                             exclusions=metadata.get("exclusions") or [], unsupported=unsupported)
             else:
                 self._finish(row["id"], status="failed",
                              unsupported=[{"reason": "interrupted_before_ref"}])
@@ -497,6 +500,8 @@ class Checkpoints:
                     ("id", "id"), ("repo", "repo_id"), ("task", "task_id"),
                     ("stage", "stage"), ("head", "head"), ("workspace", "workspace"),
                     ("index_tree", "index_tree"), ("worktree_tree", "worktree_tree"))):
+                problems.append("corrupt_metadata")
+            elif "fingerprint" in metadata and metadata["fingerprint"] != row.get("fingerprint"):
                 problems.append("corrupt_metadata")
             if _missing_objects(root, [row.get("index_tree"), row.get("worktree_tree")]):
                 problems.append("missing_objects")
@@ -577,7 +582,7 @@ class Checkpoints:
         return row
 
     def prunable(self, *, repo: str | None = None) -> list[dict]:
-        """Content no recovery depends on. Interrupted and failed ones never are."""
+        """Unused content eligible for explicit pruning."""
         if not self._exists():
             return []
         query = ("SELECT c.* FROM recovery_checkpoints c WHERE c.pruned_at IS NULL "

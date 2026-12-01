@@ -49,9 +49,13 @@ rule digest and its parent checkpoint. The order is fixed:
 Git is asked to `fsync` objects and refs (`core.fsync=committed`). A crash
 before step 3 leaves a `pending` row without a ref; `inspect` (or
 `reconcile_pending`) marks it `failed`. A crash after step 3 leaves a ref whose
-commit message carries the checkpoint's metadata; reconciliation completes the
-row from it. Capturing the same content again for the same attempt and stage
-returns the existing checkpoint and records the repetition as `duplicate`, so
+commit message carries the checkpoint's metadata and the fingerprint taken at
+capture. Reconciliation finishes the row using that record, so verification can
+still distinguish an unchanged worktree from a later edit. If an older capture
+left only a ref without a fingerprint, its intact objects still support
+inspection and restore, but cannot prove the current worktree matches.
+Capturing the same content again for the same attempt and stage returns the
+existing checkpoint and records the repetition as `duplicate`, so
 repeated recovery never creates a second logical checkpoint.
 
 Verification (`inspect`) reports, without changing anything:
@@ -132,14 +136,14 @@ exposure; they cannot guarantee that every secret is detected.
 
 ## Retention
 
-Retention is lifecycle-based, never time-based. A checkpoint's ref and the
-objects it reaches are kept until the checkpoint is consumed (a later stage of
-its scope completed) or explicitly discarded, its cycle is terminal, and no
-active checkpoint or unconsumed adoption depends on it. `pending`, `failed` and
-interrupted checkpoints are never pruned automatically, and nothing prunes
-during a cycle. The refs protect the objects from ordinary `git gc` and
-`git prune`. They live under `refs/code-cycle/`, are never branches or tags,
-and no toolkit push includes them.
+Retention is lifecycle-based. A checkpoint with a ref and status `complete` or
+`incomplete` is eligible for explicit pruning once it is discarded or once
+it is consumed by a later successful stage of its scope and its cycle is
+terminal. In either case, no active checkpoint or unconsumed adoption may
+depend on it. This also applies to checkpoints of kind `interrupted`.
+The refs protect the objects from ordinary `git gc` and `git prune`. They live
+under `refs/code-cycle/`, outside the branches and tags included in toolkit
+pushes.
 
 Pruning is explicit and auditable: `prune --dry-run` lists what would go;
 `prune` deletes each ref only if it still points at the recorded commit, then

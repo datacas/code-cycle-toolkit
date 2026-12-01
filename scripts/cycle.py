@@ -563,6 +563,13 @@ class CycleRecorder:
                 self._record_blocked(run, attempt)
                 break
             try:
+                if run.checkpoint_handoff is not None:
+                    self._check_checkpoint_handoff(run, attempt)
+                    if attempt.decision.blocked:
+                        self._record_blocked(run, attempt)
+                        break
+                    # The permission rerun reconciles the fallback's effects.
+                    run.checkpoint_handoff = None
                 result = self._dispatch_attempt(run, attempt)
                 result = self._settle_attempt(run, attempt, result)
                 self._persist_attempt(run, attempt, result)
@@ -707,8 +714,6 @@ class CycleRecorder:
         attempt = _Attempt(number=number, signals=signals, eligible=eligible,
                            decision=decision)
         self._match_handoff(run, attempt)
-        if number > 0 and run.checkpoint_handoff is not None:
-            self._check_checkpoint_handoff(run, attempt)
         self._acquire_writer(run, attempt)
         return attempt
 
@@ -785,7 +790,7 @@ class CycleRecorder:
         """The fallback starts only from the exact state its checkpoint recorded."""
         checkpoint = run.checkpoint_handoff
         assert checkpoint is not None
-        if attempt.decision.blocked or run.recovery_root is None:
+        if run.recovery_root is None:
             return
         try:
             state = Checkpoints(self.telemetry.path).verify(

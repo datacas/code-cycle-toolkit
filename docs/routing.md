@@ -125,6 +125,10 @@ A quota exhaustion in an `implement` or `resolve` stage (#525, absorbed by #503)
 3. re-verifies the worktree against the checkpoint immediately before the fallback starts; any edit in between (an editor, another tool) blocks the fallback and names the checkpoint to inspect or adopt;
 4. tells the fallback the checkpoint ID, the original executor, the number of local commits and the worktree fingerprint, and that the handoff is not functional verification.
 
+A permission answer can trigger a rerun on the same fallback executor. The
+runtime reconciles that fallback attempt's effects before rerunning it. The
+quota checkpoint check applies to the initial handoff.
+
 The stage row records `reroute_reason` `checkpoint_handoff`; the journal records a `recovery` / `quota_handoff` event with the checkpoint ID and ref, the original and destination executors and models, the starting and current HEAD, the local commit count, the fingerprint and the exhaustion's reset time. An incomplete checkpoint (a secret or another excluded or unsupported path, see [recovery checkpoints](recovery-checkpoints.md#what-a-checkpoint-covers)) stops with `checkpoint_incomplete`; pushed work or a changed publication still stops with `remote_changed` or `publication_changed`. A stopped stage names the checkpoint that keeps its worktree. When the fallback runs out of quota as well, the stage stops and the cycle ends `BLOCKED`, naming every executor's reset time; there is never a second automatic reroute. A stage without a Git worktree keeps the reconciliation above unchanged.
 
 The `BLOCKED` status when both attempted executors exhaust their quotas also
