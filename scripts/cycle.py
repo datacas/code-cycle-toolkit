@@ -1038,7 +1038,7 @@ class CycleRecorder:
                 attempt.adoption = Checkpoints(self.telemetry.path).match_adoption(
                     repo=self.repo_id, task=self.task_id, stage=run.role,
                     change_request=self.change_request_id, workspace=workspace)
-        except (OSError, ValueError, sqlite3.Error) as error:
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
             # The optional adoption lookup is recorded, never a veto (#450).
             self._journal("failure", role=run.role, component="recovery",
                           status="adoption_lookup_failed", detail=str(error))
@@ -1093,7 +1093,7 @@ class CycleRecorder:
         if attempt.handoff is not None:
             self._claim_handoff(run, attempt, attempt.handoff)
         if attempt.adoption is not None:
-            self._claim_adoption(run, attempt, attempt.adoption)
+            self._claim_adoption(run, attempt.adoption)
         permission_context, grant_kwargs = self._permission_context(run, attempt)
         if self.consent is not None and target.executor == "codex":
             import stage_permissions as sp
@@ -1144,14 +1144,12 @@ class CycleRecorder:
                                    "fingerprint": handoff["fingerprint"],
                                    "provenance": handoff["provenance"]})
 
-    def _claim_adoption(self, run: _StageRun, attempt: _Attempt, adoption: dict[str, Any]) -> None:
+    def _claim_adoption(self, run: _StageRun, adoption: dict[str, Any]) -> None:
         """Consume an operator adoption once, against the worktree as it is now."""
-        before = attempt.before
         try:
             Checkpoints(self.telemetry.path).consume_adoption(
-                adoption, by=f"{self.cycle_id}/{run.role}",
-                fingerprint_now=((before or {}).get("workspace") or {}).get("fingerprint"))
-        except (OSError, RecoveryError, sqlite3.Error) as error:
+                adoption, by=f"{self.cycle_id}/{run.role}")
+        except (OSError, RecoveryError, sqlite3.Error, subprocess.SubprocessError) as error:
             raise CycleError(str(error)) from error
         run.task += (
             "\n\nOperator-adopted worktree resume: an operator inspected and adopted the "

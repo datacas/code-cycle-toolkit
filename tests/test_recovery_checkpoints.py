@@ -52,7 +52,7 @@ class RepositoryCase(unittest.TestCase):
         return self.store.capture(str(self.cwd), kind=kind, **{**SCOPE, **kw})
 
     def fingerprint(self):
-        workspace = ex._workspace_fingerprint(str(self.cwd))
+        workspace = rc.fingerprint(str(self.cwd))
         assert workspace is not None
         return workspace["fingerprint"]
 
@@ -164,6 +164,60 @@ class CaptureAndRestoreTests(RepositoryCase):
         self.assertEqual(b"plain text\n", (self.cwd / "data.enc").read_bytes())
         self.assertEqual(b"staged text\n", (self.cwd / "kept.enc").read_bytes())
 
+    @unittest.skipIf(os.name == "nt", "the filter fixture needs a POSIX shell")
+    def test_driver_names_matching_attribute_states_keep_the_cleaned_blobs(self):
+        names = ("set", "unset", "unspecified")
+        (self.cwd / ".gitattributes").write_bytes(
+            "".join(f"{name}.enc filter={name} -text\n" for name in names).encode())
+        for name in names:
+            self.git("config", f"filter.{name}.clean", "tr a-z A-Z")
+            self.git("config", f"filter.{name}.smudge", "tr A-Z a-z")
+            (self.cwd / f"{name}.enc").write_bytes(b"example\n")
+        self.git("config", "core.autocrlf", "true")
+        (self.cwd / "plain.txt").write_bytes(b"plain\n")
+        self.git("add", "set.enc")
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        for name in names:
+            with self.subTest(driver=name):
+                self.assertEqual("EXAMPLE", self.git(
+                    "cat-file", "blob", f"{row['worktree_tree']}:{name}.enc"))
+        self.reset()
+        self.assertTrue(self.store.restore(str(self.cwd), row)["matches"])
+        self.assertEqual(b"plain\n", (self.cwd / "plain.txt").read_bytes())
+
+    def test_only_the_scanned_bytes_reach_git_when_a_file_changes(self):
+        source = self.cwd / "changing.txt"
+        source.write_bytes(b"scanned contents\n")
+        scan = rc._scan_regular
+
+        def scan_then_change(path):
+            data = scan(path)
+            if path == str(source):
+                source.write_bytes(TOKEN.encode())
+            return data
+
+        with patch.object(rc, "_scan_regular", side_effect=scan_then_change):
+            row = self.capture()
+        self.assertEqual("incomplete", row["status"], row)
+        self.assertIn({"reason": "changed_during_capture"}, row["unsupported"])
+        self.assertEqual("scanned contents", self.git(
+            "cat-file", "blob", f"{row['worktree_tree']}:changing.txt"))
+
+    @unittest.skipIf(os.name == "nt", "the filter fixture needs a POSIX shell")
+    def test_staged_only_raw_bytes_are_part_of_checkpoint_verification(self):
+        self.git("config", "filter.upper.clean", "tr a-z A-Z")
+        (self.cwd / ".git" / "info" / "attributes").write_bytes(b"one.txt filter=upper\n")
+        source = self.cwd / "one.txt"
+        source.write_bytes(b"staged\n")
+        self.git("add", "one.txt")
+        row = self.capture()
+        self.assertEqual("matches", self.store.verify(str(self.cwd), row)["state"])
+        source.write_bytes(b"STAGED\n")
+        self.assertEqual("M  one.txt", self.git("status", "--short"))
+        self.assertEqual("fingerprint_changed", self.store.verify(str(self.cwd), row)["state"])
+        self.assertNotEqual(row["id"], self.capture()["id"])
+
     def test_staged_deletions_stay_out_of_the_filtered_list(self):
         # Only a regular file that kept its cleaned blob is named in the metadata.
         self.git("rm", "-q", "gone.txt")
@@ -201,6 +255,51 @@ class CaptureAndRestoreTests(RepositoryCase):
         self.assertTrue(restored["matches"], restored)
         self.assertEqual(before, self.fingerprint())
         self.assertEqual("one.txt", os.readlink(self.cwd / "link"))
+
+    def test_restore_keeps_a_symlink_already_emulated_as_a_plain_file(self):
+        link = self.cwd / "link"
+        self.git("config", "core.symlinks", "true")
+        try:
+            link.symlink_to("one.txt")
+        except OSError:
+            self.skipTest("this platform cannot create a symlink")
+        self.git("add", "link")
+        self.git("commit", "-m", "tracked symlink")
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("config", "core.symlinks", "false")
+        link.unlink()
+        self.reset()
+        self.assertFalse(link.is_symlink())
+        link.write_bytes(b"two.txt")
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        self.assertIn("120000 blob ", self.git("ls-tree", row["worktree_tree"], "link"))
+        self.reset()
+        restored = self.store.restore(str(self.cwd), row)
+        self.assertTrue(restored["matches"], restored)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(b"two.txt", link.read_bytes())
+
+    def test_file_and_directory_replacements_are_captured_as_deletions_and_additions(self):
+        nested = self.cwd / "nested"
+        nested.mkdir()
+        (nested / "child.txt").write_bytes(b"tracked child\n")
+        self.git("add", "nested")
+        self.git("commit", "-m", "tracked directory")
+        self.head = self.git("rev-parse", "HEAD")
+        (nested / "child.txt").unlink()
+        nested.rmdir()
+        nested.write_bytes(b"now a file\n")
+        original = self.cwd / "one.txt"
+        original.unlink()
+        original.mkdir()
+        (original / "child.txt").write_bytes(b"new child\n")
+        row = self.capture()
+        self.assertEqual("complete", row["status"], row)
+        self.reset()
+        self.assertTrue(self.store.restore(str(self.cwd), row)["matches"])
+        self.assertEqual(b"now a file\n", nested.read_bytes())
+        self.assertEqual(b"new child\n", (original / "child.txt").read_bytes())
 
     def test_restore_never_overwrites_a_dirty_worktree(self):
         self.edit()
@@ -429,13 +528,13 @@ class SecretTests(RepositoryCase):
         with patch("recovery_checkpoints._holds_credential", side_effect=OSError("scanner unavailable")):
             failed = self.capture()
         self.assertEqual(("failed", None), (failed["status"], failed["ref"]))
-        real_open = open
+        real_open = os.open
 
         def failing_open(path, *args, **kw):
             if str(path).endswith("notes.txt"):
                 raise PermissionError("denied")
             return real_open(path, *args, **kw)
-        with patch("builtins.open", side_effect=failing_open):
+        with patch.object(rc.os, "open", side_effect=failing_open):
             row = self.capture()
         self.assertEqual("incomplete", row["status"])
         self.assertIn({"path": "notes.txt", "reason": "scan_failed"}, row["exclusions"])
@@ -496,11 +595,14 @@ class AdoptionTests(RepositoryCase):
         match = self.store.match_adoption(repo="owner/repo", task="503", stage="resolve", change_request=None,
                                           workspace=workspace)
         assert match is not None
+        source = self.cwd / "two.txt"
+        source.write_bytes(b"edit after inspection\n")
         with self.assertRaisesRegex(rc.RecoveryError, "changed after"):
-            self.store.consume_adoption(match, fingerprint_now="1" * 64, by="attempt-x")
-        self.store.consume_adoption(match, fingerprint_now=current, by="attempt-1")
+            self.store.consume_adoption(match, by="attempt-x")
+        source.write_bytes(b"edit after the checkpoint\n")
+        self.store.consume_adoption(match, by="attempt-1")
         with self.assertRaisesRegex(rc.RecoveryError, "already used"):
-            self.store.consume_adoption(match, fingerprint_now=current, by="attempt-2")
+            self.store.consume_adoption(match, by="attempt-2")
         self.assertIsNone(self.store.match_adoption(repo="owner/repo", task="503",
                                                     stage="resolve", change_request=None, workspace=workspace))
         with self.assertRaisesRegex(rc.RecoveryError, "already adopted"):

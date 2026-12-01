@@ -69,17 +69,24 @@ text, never dereferenced), and submodules by gitlink SHA only.
 Changed regular files are stored unfiltered, so the checkpoint holds the bytes
 on disk and not what line-ending or encoding conversion (`core.autocrlf`,
 `text`, `eol`, `working-tree-encoding`, `ident`) would store. `restore` writes
-those bytes back after Git's checkout and recreates a symlink that Git checked
-out as a file (`core.symlinks=false`). Both settings are Git for Windows
-defaults. Where the platform refuses to create the link or a file cannot be
-rewritten, what Git checked out stays and `restore` reports `matches: false`.
+those bytes back after Git's checkout. It recreates native symlinks and
+preserves links already represented by a regular file at capture time, as can
+happen with `core.symlinks=false` on Git for Windows. If the platform refuses
+to create a link or a file cannot be rewritten, the checkout representation
+stays and `restore` reports `matches: false`.
 
 A path with a `filter` driver (Git LFS, an encrypting filter) is the
 exception: it keeps the blob its clean filter produced, so content the driver
 keeps out of the object store stays out, and the driver's smudge filter
-restores it. The same holds for a staged-only regular file whose bytes on disk
-are unreadable, larger than 32 MiB or hold a credential. The checkpoint commit
-names those paths in `filtered`.
+restores it. A staged-only regular file whose bytes on disk are unreadable,
+larger than 32 MiB or hold a credential keeps only the already-scanned staged
+blob and makes the checkpoint incomplete. The checkpoint commit names paths
+that keep a cleaned blob in `filtered`.
+
+The fingerprint covers on-disk bytes of staged-only files as well as unstaged
+and untracked files. A write that produces the same Git-cleaned blob can still
+change the fingerprint. Existing checkpoints compare with their original
+fingerprint format.
 
 Never captured: ignored files, sockets, devices and FIFOs, and secrets.
 Reported as unsupported: dirty submodules, nested repositories, unmerged index
@@ -95,6 +102,8 @@ Exclusion runs before anything reaches the Git object store, on staged,
 unstaged and untracked content alike, and fails closed: a file that cannot be
 read or is larger than 32 MiB is excluded (`scan_failed`), and a scanner or
 configuration failure makes the whole checkpoint `failed` or `incomplete`.
+Git receives the scanned worktree bytes on standard input, including when a
+configured clean filter handles the path.
 
 - **Paths** (rule version 1, case-insensitive): `.env`, `.env.*`, `*.pem`,
   `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`,
