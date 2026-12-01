@@ -193,7 +193,8 @@ class CaptureAndRestoreTests(RepositoryCase):
 
         def scan_then_change(path):
             data = scan(path)
-            if path == str(source):
+            # The capture resolves its root; a Windows temp path can be a short name.
+            if os.path.samefile(path, source):
                 source.write_bytes(TOKEN.encode())
             return data
 
