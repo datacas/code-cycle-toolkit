@@ -37,6 +37,7 @@ harness.py
 router.py
 telemetry.py
 quota_state.py
+recovery_checkpoints.py
 production_events.py
 cycle_status.py
 profile_config.py

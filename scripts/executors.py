@@ -2697,7 +2697,8 @@ def _checkout_fingerprint(path: str) -> dict:
 
 
 def _workspace_fingerprint(path: str, *, max_files: int | None = None,
-                           max_bytes: int | None = None) -> dict | None:
+                           max_bytes: int | None = None,
+                           include_staged: bool = False) -> dict | None:
     """What a read-only stage must leave exactly as it found it.
 
     HEAD, the branch ref, the porcelain status including every untracked file,
@@ -2709,6 +2710,8 @@ def _workspace_fingerprint(path: str, *, max_files: int | None = None,
 
     Optional budgets are used only for best-effort start evidence. Exceeding
     one returns None. Read-only contract callers omit them and remain exhaustive.
+    Checkpoints also hash staged-only paths so Git normalization cannot hide
+    changes to their physical bytes.
     """
     root = _git_output(path, "rev-parse", "--show-toplevel")
     head = _git_output(root, "rev-parse", "HEAD")
@@ -2718,6 +2721,10 @@ def _workspace_fingerprint(path: str, *, max_files: int | None = None,
     changed = _git_output(
         root, "ls-files", "-z", "--modified", "--others", "--exclude-standard",
     )
+    if include_staged:
+        changed += "\0" + _git_output(
+            root, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z",
+        )
     paths = sorted(set(filter(None, changed.split("\0"))))
     if max_files is not None and len(paths) > max_files:
         return None
@@ -3380,28 +3387,17 @@ class ClaudeAdapter(NativeAdapter):
 
         bash_calls: dict[str, str] = {}
         operation_calls: dict[str, dict[str, Any]] = {}
+        # The calls the stage hook refused. Claude also lists a hook's `deny`
+        # among its `permission_denials`; that entry is the same refusal, not a
+        # second one by the permission layer, so it is never recorded again as
+        # `claude_permission` (#550).
+        hook_refused: set[str] = set()
+        results: list[dict[str, Any]] = []
         for event in _events(stdout):
             kind = event.get("type")
             if kind == "result":
-                for denial in event.get("permission_denials") or []:
-                    if not isinstance(denial, dict):
-                        continue
-                    tool = denial.get("tool_name")
-                    tool_input = denial.get("tool_input")
-                    tool_input = tool_input if isinstance(tool_input, dict) else {}
-                    if tool == "Bash":
-                        add(tool_input.get("command"))
-                    if tool == "Bash" or tool in sp.FILE_EDIT_TOOLS:
-                        command_refusals.append({"tool": tool, "input": tool_input,
-                                                 "layer": "claude_permission"})
-                    target = (tool_input.get("command") or tool_input.get("file_path")
-                              or tool_input.get("notebook_path") or tool_input.get("url"))
-                    entry: dict[str, object] = {"tool": str(tool or "unknown")[:80],
-                             "command": failure_excerpt(target, 300) if isinstance(target, str) else None,
-                             "tool_use_id": denial.get("tool_use_id")
-                             if isinstance(denial.get("tool_use_id"), str) else None}
-                    if entry not in layer:
-                        layer.append(entry)
+                # Read after every tool result, whatever the stream's order.
+                results.append(event)
                 continue
             message = event.get("message")
             content = message.get("content") if isinstance(message, dict) else None
@@ -3423,6 +3419,7 @@ class ClaudeAdapter(NativeAdapter):
                     tool_output = _tool_result_text(block.get("content"))
                     command = bash_calls.get(tool_use_id)
                     if sp.HOOK_DENIAL_MARKER in tool_output:
+                        hook_refused.add(tool_use_id)
                         add(command)
                         refusal = operation_calls.get(tool_use_id)
                         if refusal is not None:
@@ -3463,6 +3460,32 @@ class ClaudeAdapter(NativeAdapter):
                         }
                         if failure not in sandbox_startup_failures:
                             sandbox_startup_failures.append(failure)
+        for event in results:
+            for denial in event.get("permission_denials") or []:
+                if not isinstance(denial, dict):
+                    continue
+                tool_use_id = denial.get("tool_use_id")
+                if isinstance(tool_use_id, str) and tool_use_id in hook_refused:
+                    continue
+                tool = denial.get("tool_name")
+                tool_input = denial.get("tool_input")
+                tool_input = tool_input if isinstance(tool_input, dict) else {}
+                if tool == "Bash":
+                    add(tool_input.get("command"))
+                if (tool == "Bash" or tool in sp.FILE_EDIT_TOOLS
+                        or (isinstance(tool, str) and tool.startswith(sp.MCP_TOOL_PREFIX))):
+                    # An inherited MCP tool is judged with the stage's other
+                    # refusals (#550) but never becomes a question: the
+                    # toolkit neither hides nor pre-approves it (#486).
+                    command_refusals.append({"tool": tool, "input": tool_input,
+                                             "layer": "claude_permission"})
+                target = (tool_input.get("command") or tool_input.get("file_path")
+                          or tool_input.get("notebook_path") or tool_input.get("url"))
+                entry: dict[str, object] = {"tool": str(tool or "unknown")[:80],
+                         "command": failure_excerpt(target, 300) if isinstance(target, str) else None,
+                         "tool_use_id": tool_use_id if isinstance(tool_use_id, str) else None}
+                if entry not in layer:
+                    layer.append(entry)
         artifacts: dict[str, object] = {"permission_denials": denied} if denied else {}
         # A command is evidence only when its observed tool result completed.
         for event in _events(stdout):

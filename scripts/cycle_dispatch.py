@@ -14,6 +14,18 @@ from cycle_journal import TEXT_LIMIT as JOURNAL_TEXT_LIMIT
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, StageOutcome, StagePolicy
 
+
+def quota_exhausted_everywhere(outcome) -> bool:
+    """Every executor the stage tried ran out of quota (#525 AC-3).
+
+    Nothing a person decides now changes that before the reset times the
+    stop names, so the cycle ends `BLOCKED` rather than asking for help.
+    """
+    attempts = getattr(outcome, "attempts", None) or []
+    return len(attempts) >= 2 and all(
+        getattr(result, "failure_code", None) == "quota" for _, result in attempts)
+
+
 class StageDispatch:
     @staticmethod
     def _question_evidence(questions: object, messages: list[str], *,
@@ -411,8 +423,9 @@ class StageDispatch:
                     and any("does not support effort" in reason
                             for reason in outcome.decision.reasons))
             )
+            quota_everywhere = quota_exhausted_everywhere(outcome)
             return self.stop(self.api._why(outcome), reported=reported,
-                        status="BLOCKED" if blocked_effort or (
+                        status="BLOCKED" if blocked_effort or quota_everywhere or (
                             self.orca_context is not None and outcome.result is not None
                             and outcome.result.executor == "orca"
                             and outcome.result.outcome.value == "blocked") else self.api.UNRESOLVED_END,

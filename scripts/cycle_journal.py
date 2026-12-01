@@ -181,6 +181,16 @@ def redact(text, limit: int = TEXT_LIMIT) -> str | None:
     return text
 
 
+def contains_credential(text: str) -> bool:
+    """Whether `text` holds a published credential format or a private key.
+
+    The same high-confidence families `redact` removes, matched with a name
+    boundary. Recovery checkpoints (#503) use it before anything reaches the
+    Git object store; like `redact`, it reduces exposure and proves nothing.
+    """
+    return bool(_PRIVATE_KEY.search(text) or _REFERENCE_TOKEN.search(text))
+
+
 def _now(value: datetime | None = None) -> str:
     return (value or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
 

@@ -3142,6 +3142,8 @@ code_cycle:
   calibration:
     profiles:
       reviewer_a: {provider: anthropic, model: claude-sonnet-5, effort: high}
+  recovery:
+    secret_paths: ["*.vault"]
 """)
         config = rc.load_config(path)
 

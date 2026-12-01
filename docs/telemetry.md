@@ -568,6 +568,21 @@ diff text and provider prose never enter these tables. The journal holds the
 redacted original message and operator actions. See [operator quota recovery](routing.md#operator-quota-recovery).
 The additive tables leave existing rows readable; rollback leaves them unused.
 
+### Recovery checkpoints
+
+`recovery_checkpoints.py` adds two tables on first use, outside the numbered
+schema (#503): `recovery_checkpoints` (schema version, repository, work item,
+change request, cycle, stage, attempt, workspace, branch, HEAD, kind, parent
+checkpoint, secret-rule digest, status, lifecycle, private ref, commit and tree
+IDs, worktree fingerprint, content digest, excluded paths with reason codes,
+unsupported items, and lifecycle timestamps) and `recovery_adoptions` (the
+anchor and adopted checkpoints, scope, HEAD, fingerprint, operator identity and
+its source, and single-use consumption). The content itself lives in the
+repository's Git object store behind `refs/code-cycle/recovery/<id>`; file
+contents, diff text and secret values never enter these tables. Rows are never
+deleted: pruning removes a ref and sets `pruned_at`. See
+[recovery checkpoints](recovery-checkpoints.md).
+
 ### Work-item outcomes (schema 14)
 
 Work-item disposition events are stored in a separate append-only table. Each

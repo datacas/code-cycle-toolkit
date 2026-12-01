@@ -189,10 +189,10 @@ class GitHandoffTests(unittest.TestCase):
                 "workspace": ex._workspace_fingerprint(str(self.cwd)), "remote": "same",
                 "pulls": [], "observed_pulls": {}, "comments": []}
 
-    def recorder(self, adapters, **kw):
+    def recorder(self, adapters, availability=None, **kw):
         recorder = cy.CycleRecorder(
             self.store, "owner/repo", "330", router.TaskSignals(difficulty=3),
-            availability={a.name: ex.Availability.READY for a in adapters},
+            availability={**{a.name: ex.Availability.READY for a in adapters}, **(availability or {})},
             registry=ex.Registry(adapters), started_from="resolve", change_request_id="384", **kw)
         recorder.journal = Journal(self.store.path, "owner/repo", "330", recorder.cycle_id,
                                    change_request_id="384")
@@ -214,11 +214,16 @@ class GitHandoffTests(unittest.TestCase):
                                          error_code="quota", start_state="started",
                                          process_exited=True, detail=message)
         primary, fallback = Exhausted("codex"), ScriptedAdapter("claude")
-        outcome = self.recorder([primary, fallback]).stage("resolve", "work", cwd=str(self.cwd))
+        # With its fallback available a quota stop hands the worktree over in
+        # the same stage (#525, tests/test_quota_handoff.py). Unavailable here,
+        # so the stage stops and the #389 resume path is what is exercised.
+        outcome = self.recorder([primary, fallback],
+                                availability={"claude": ex.Availability.INSTALLED}).stage(
+            "resolve", "work", cwd=str(self.cwd))
         self.assertFalse(outcome.succeeded)
         self.assertEqual([], fallback.dispatched)
         assert outcome.result is not None
-        self.assertIn("dirty_workspace", outcome.result.detail)
+        self.assertIn("fallback_unavailable", outcome.result.detail)
         return outcome
 
     def rows(self, table):
