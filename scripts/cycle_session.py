@@ -1,5 +1,7 @@
 """Cycle lifetime, shared state and reporting."""
 from __future__ import annotations
+import platform
+import sys
 from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .cycle_journal import events as journal_events
@@ -246,6 +248,16 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                 "environment": {
                     "executor": outcome.result.executor if outcome.result else None,
                     "profile": outcome.decision.profile if outcome.decision else None,
+                    "platform": {
+                        "system": sys.platform,
+                        "release": platform.release(),
+                        "machine": platform.machine(),
+                    },
+                    "tool_versions": {
+                        "python": sys.version.split()[0],
+                        "git": self.api._git_line(self.cwd, ["--version"], 30)
+                        if self.cwd else None,
+                    },
                 },
                 "checks": checks,
                 "results": results,

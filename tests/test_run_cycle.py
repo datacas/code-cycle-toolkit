@@ -904,6 +904,58 @@ class NativeExecutionPlanTests(RunCycleTestCase):
                                      "answer": "deny"}, "a" * 40)
         self.assertEqual(["verify:y"], list(session.state.declined_checks))
 
+    def test_local_prepared_candidate_records_runtime_environment(self):
+        from cycle_session import CycleSession
+
+        class Journal:
+            def __init__(self):
+                self.entries = []
+
+            def record(self, *args, **kwargs):
+                self.entries.append((args, kwargs))
+
+        session = object.__new__(CycleSession)
+        session.api = rc
+        session.cwd = str(ROOT)
+        session.repo_id = "owner/api"
+        session.plan_receipt = {"plan_id": "plan-1", "revision": 3, "digest": "d" * 64}
+        check = {"id": "configured-test", "command": "python3 -m unittest discover -s tests"}
+        session.state = type("State", (), {
+            "change_request_id": "74",
+            "verification_plan": type("Verification", (), {"checks": [
+                type("Check", (), {"to_dict": lambda self: check})()
+            ]})(),
+        })()
+        session.recorder = type("Recorder", (), {"stage_seq": 2})()
+        session.journal = Journal()
+        session.note_declined_check = lambda *_args: None
+        reported = type("Reported", (), {
+            "status": "LOCAL_PREPARED",
+            "reason": "local candidate prepared",
+            "payload": {
+                "head_sha": "a" * 40,
+                "tree_sha": "b" * 40,
+                "tests": {"checks": [{"id": "configured-test", "result": "pass"}]},
+            },
+            "runtime": {},
+        })()
+        outcome = type("Outcome", (), {
+            "result": type("Stage", (), {"executor": "codex", "artifacts": {}})(),
+            "decision": type("Decision", (), {"profile": "cheap_coder"})(),
+        })()
+
+        session.journal_result("resolve", outcome, reported, "attempt-1")
+
+        candidate = session.journal.entries[0][1]["correlation"]["local_candidate"]
+        environment = candidate["environment"]
+        self.assertEqual("codex", environment["executor"])
+        self.assertEqual("cheap_coder", environment["profile"])
+        self.assertEqual(sys.platform, environment["platform"]["system"])
+        self.assertEqual(sys.version.split()[0], environment["tool_versions"]["python"])
+        self.assertIn("git version", environment["tool_versions"]["git"])
+        self.assertEqual([check], candidate["checks"])
+        self.assertEqual([{"id": "configured-test", "result": "pass"}], candidate["results"])
+
     def test_null_tests_payload_preserves_previous_outcome(self):
         payload = {"status": "IMPLEMENTED", "tests": None}
         verification = self.plan().verification
