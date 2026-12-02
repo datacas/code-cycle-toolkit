@@ -272,7 +272,7 @@ class StageDispatch:
         self.report.stages.append(outcome)
         attempt_id = (outcome.result.artifacts.get("dispatch_attempt_id")
                       if outcome.result is not None else None)
-        if publishes:
+        if publishes and not self.local_only:
             self.expect_publication(role, change_request_id, attempt_id)
         if (role == "resolve" and change_request_id and isinstance(attempt_id, str)
                 and resolve_start_head and self.state.history_store is not None):
@@ -869,6 +869,13 @@ class StageDispatch:
                 return reported, stopped
         # Only a stage the audit let through can have been reconciled (#364).
         self.record_reconciliation(role, reported, outcome)
+        if (role == "resolve" and reported.status == "LOCAL_PREPARED"
+                and not self.local_only):
+            return reported, self.stop(
+                "LOCAL_PREPARED is valid only for an explicitly local-only resolve; "
+                "the candidate was not accepted as a completed resolution",
+                "BLOCKED", reported=reported,
+                stop_reason="stage_not_completed")
         if role == "resolve" and outcome.decision is not None:
             self.state.previous_resolve_target = outcome.decision.target
             self.state.previous_resolve_used_fallback = outcome.decision.used_fallback

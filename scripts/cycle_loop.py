@@ -398,6 +398,19 @@ class StageLoop:
             if stopped is not None:
                 return stopped
             if self.local_only:
+                if resolved.status != "LOCAL_PREPARED":
+                    return self.stop(
+                        "local-only resolution must report LOCAL_PREPARED; "
+                        "the reported result is not a prepared candidate",
+                        "BLOCKED", reported=resolved,
+                        stop_reason="stage_not_completed")
+                unresolved = (resolved.payload or {}).get("unresolved_findings")
+                if not isinstance(unresolved, list) or unresolved:
+                    return self.stop(
+                        "local-only resolution must report an empty unresolved_findings list "
+                        "before the candidate can be prepared",
+                        "BLOCKED", reported=resolved,
+                        stop_reason="stage_not_completed")
                 # Local resolution is a prepared candidate, not a remotely
                 # applied RESOLVED result or a merge-readiness decision.
                 barrier = self.verification_barrier()
