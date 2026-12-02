@@ -282,7 +282,7 @@ From a toolkit checkout: `python3 scripts/run_cycle.py …`
 | `--ci-timeout` | `ci.timeout`, else `900` seconds | How long the `parallel` CI gate waits for one SHA |
 | `--cwd` | current directory | Where the executor runs and `.code-cycle.yml` is read |
 | `code_cycle.worktree_dir` | `.worktree` | Repository-relative base for persistent worker worktrees; review clones remain temporary and outside it |
-| `--local-only` | off | Rehearsal: implement only, no publishing; requires `--workspace current` and a linked worktree in `--cwd` |
+| `--local-only` | off | No publishing; use for an implementation rehearsal or `--from resolve --pr <id>` local preparation. Requires `--workspace current` and a linked worktree in `--cwd` |
 | `--timeout` | adapter default (21600 s / 6 h) | Maximum time for one dispatch. `--detach` only avoids the launching host's task limit; it does not change this per-dispatch timeout. |
 | `--detach` | off | Start the cycle in its own session and return at once, printing its process ID, a log path, and a `cycle_status.py --line --cursor-file <path>` command. Use it whenever an agent or another host that limits a task's time launches the cycle |
 | `--verbose` | off | Print stage starts, changed progress, and stage results as they happen; the final report is always printed |
@@ -312,7 +312,7 @@ when the environment still cannot verify. Changed inputs use ordinary plan
 reconciliation. Hotfix additionally requires test-first reproduction and focused
 regression proof; see [Verification](verification.md).
 
-**Local-only rehearsal:** `--cwd /path/to/linked-worktree --workspace current --local-only` refuses the live repository. The explicit `current` policy is required so workspace selection cannot create another task worktree. It runs implementation only, adds a no-publish boundary to the prompt, marks each row `local_only`, and ends with `HUMAN_INTERVENTION` because there is no PR to review. It is a policy, not a network sandbox.
+**Local-only work:** `--cwd /path/to/linked-worktree --workspace current --local-only` refuses the live repository. The explicit `current` policy is required so workspace selection cannot create another task worktree. With the default start it runs an implementation rehearsal and ends with `HUMAN_INTERVENTION`. With `--from resolve --pr <id>` it applies resolution fixes and required local verification without writing remote triage or success comments or pushing, checks the reported candidate SHA/tree against the worktree, and ends `LOCAL_PREPARED`. Inspect this candidate before publishing it; `LOCAL_PREPARED` does not mean remotely resolved or merge-ready. This is a policy, not a network sandbox.
 
 Implementation workflows use a task-specific linked Git worktree by default.
 

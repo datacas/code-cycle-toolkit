@@ -138,6 +138,10 @@ The verification contract contains:
   The configured test command is `configured-test` and required. Every check
   linked to a criterion is required. An agent can add checks and promote an
   obligation; it cannot remove or demote an existing one.
+- A resolver may return `LOCAL_PREPARED` when explicitly run with
+  `--local-only`. This records a local candidate after required local checks;
+  it does not mark the change request remotely resolved or satisfy review, CI,
+  or merge controls.
 - `results`: append-only check ID, verified HEAD, `pass|fail|unverified`,
   evidence, cause and attempts. Unexecuted results carry an explicit cause;
   a null HEAD is permitted only for an unverified result whose target is unknown.

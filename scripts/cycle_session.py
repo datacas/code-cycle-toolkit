@@ -196,7 +196,11 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             self.remote, self.tracking = self.api.GitHubHistoryRemote(self.cwd), True
         else:
             self.remote, self.tracking = self.api.ReaderRemote(self.api.read_change_request_comments, self.cwd), False
-        self.tracking = self.tracking and not self.local_only
+        # A local resolve still needs the per-PR writer lock and findings
+        # history, but does not publish: the dispatcher removes publication
+        # permissions for the local-only role.
+        self.tracking = self.tracking and (
+            not self.local_only or self.start_from == "resolve")
         self.state.history_store = self.api.CycleHistoryStore(self.telemetry.path)
         self.state.history_lock = None
         self.state.pending_recovery = None
@@ -224,9 +228,31 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         # owns this reference and accepts a new implementation's validated ID
         # only after its existing continuation and publication checks below.
         self.journal.change_request_id = self.state.change_request_id
+        correlation = {"head_sha": payload.get("head_sha")}
+        if role == "resolve" and reported.status == "LOCAL_PREPARED":
+            plan = self.plan_receipt or {}
+            verification = self.state.verification_plan
+            checks = ([check.to_dict() for check in verification.checks]
+                      if verification is not None else [])
+            reported_tests = payload.get("tests")
+            results = (reported_tests.get("checks", [])
+                       if isinstance(reported_tests, dict) else [])
+            correlation["local_candidate"] = {
+                "head_sha": payload.get("head_sha"),
+                "tree_sha": payload.get("tree_sha"),
+                "plan_id": plan.get("plan_id"),
+                "revision": plan.get("revision"),
+                "digest": plan.get("digest"),
+                "environment": {
+                    "executor": outcome.result.executor if outcome.result else None,
+                    "profile": outcome.decision.profile if outcome.decision else None,
+                },
+                "checks": checks,
+                "results": results,
+            }
         self.journal.record("stage_result", role=role, stage_seq=self.recorder.stage_seq,
                        attempt_id=attempt_id, component="runtime", status=reported.status,
-                       detail=reported.reason, correlation={"head_sha": payload.get("head_sha")})
+                       detail=reported.reason, correlation=correlation)
         transport = (outcome.result.artifacts if outcome.result else {}).get("publication_transport", [])
         for event in transport if isinstance(transport, list) else []:
             if not isinstance(event, dict):

@@ -815,6 +815,14 @@ class StageDispatch:
                 if unpublished is None:
                     synchronized = self.api.synchronize_worktree(change_request_id, self.cwd, target_head=target_head)
                 else:
+                    instruction += (
+                        " A durable local resolution candidate is already recorded for this "
+                        "change request. Do not rerun resolution or recreate its commit. "
+                        "Reconcile the current PR head and worktree, preserve the recorded "
+                        "candidate, and retry only its normal fast-forward publication. If "
+                        "the candidate, branch, tree, or PR ancestry differs, stop and name "
+                        "the mismatch without force-pushing or publishing a recovery ref."
+                    )
                     synchronized = self.api.synchronize_worktree(
                         change_request_id, self.cwd, target_head=target_head, unpublished_heads=unpublished)
             except self.api.WorktreeSyncError as error:
