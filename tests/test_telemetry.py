@@ -97,6 +97,22 @@ class StorageTests(TelemetryTestCase):
         self.store.record_stage("repo", "t1", "implement", security_gate_half="deterministic")
         self.assertEqual("deterministic", self.store.rows()[0]["payload"]["security_gate_half"])
 
+
+    def test_local_resolution_stop_reasons_are_recordable(self) -> None:
+        reasons = (
+            "local_prepared",
+            "candidate_mismatch",
+            "candidate_state_missing",
+            "publication_reconciliation",
+        )
+        for index, reason in enumerate(reasons):
+            self.store.record_stage(
+                "repo", f"local-resolution-{index}", "resolve", stop_reason=reason
+            )
+
+        rows = self.store.rows("repo")
+        self.assertEqual(reasons, tuple(row["payload"]["stop_reason"] for row in rows))
+
     def test_each_kind_accepts_only_its_own_shape(self) -> None:
         bad = {"findings_high": 1.5, "cost_usd": "0.10", "security_audit_ran": 1,
                "iterations": True}

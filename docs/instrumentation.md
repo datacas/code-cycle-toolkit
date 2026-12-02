@@ -465,6 +465,15 @@ checkout is dirty. Failure to read that head blocks the stage with
 `stage_not_completed`; a dirty checkout blocks with `worktree_dirty` when a
 move is needed, and a non-fast-forward uses `worktree_diverged`.
 
+A local-only `resolve` that reaches `LOCAL_PREPARED` records a
+`correlation.local_candidate` in its runtime `stage_result`. It binds the
+candidate's full commit and tree SHAs to the execution plan's `plan_id`,
+`revision`, and `digest`, and retains the frozen verification checks and their
+reported results. Its environment records the selected executor and profile,
+the runtime platform and architecture, and the Python and Git versions. This
+is durable local evidence for inspection and retry; it is not provider CI or a
+claim that the change request has received the candidate.
+
 That boundary is enforced rather than asserted, by one typed table covering
 **every** field — columns included. `FIELD_SPECS` is the only gate, and there
 are no exempt fields.
@@ -712,9 +721,14 @@ failed during a publishing stage, whoever caused it), `publication_unverified`
 (schema 24: the audited refs or change-request state could not be read; see
 *Publication audit* in `role-workspace-policy.md`), `verification_unverified`
 (schema 25: required check evidence, criteria coverage, or security audit
-completion is unverified; generic CI success cannot clear it), `worktree_dirty`, or
-`worktree_diverged`. The last two stop before changing files when a dirty tree
-or non-fast-forward prevents syncing an open pull request head. A closing row from an earlier version has none, and
+completion is unverified; generic CI success cannot clear it), `local_prepared`
+(a local-only resolve prepared a verified candidate), `candidate_mismatch` (the
+reported candidate SHA, tree, plan, or checkout did not match local state),
+`candidate_state_missing` (the candidate has no durable unpublished record),
+`publication_reconciliation` (the remote publication state could not be safely
+reconciled), `worktree_dirty`, or `worktree_diverged`. The last two stop before
+changing files when a dirty tree or non-fast-forward prevents syncing an open
+pull request head. A closing row from an earlier version has none, and
 `cc-stats` reads it as unknown. A stage row's `reroute_reason` may then be
 `permission_required` or `permission_answered`, or, for a quota stop of a
 writing stage (#503), `checkpoint_handoff` (handed to the fallback from a

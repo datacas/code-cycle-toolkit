@@ -110,8 +110,8 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                         help="workspace policy: task worktree by default, or current checkout")
     parser.add_argument("--local-only", action="store_true",
                         help=("run only in the explicit --cwd linked worktree "
-                              "with --workspace current; "
-                              "stop after implementation without publishing"))
+                              "with --workspace current; either rehearse implementation "
+                              "or prepare a resolution locally without publishing"))
     parser.add_argument("--timeout", type=int, default=None,
                         help="seconds one dispatch may take")
     parser.add_argument("--detach", action="store_true",

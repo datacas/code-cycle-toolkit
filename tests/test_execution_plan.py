@@ -44,7 +44,7 @@ class StageCatalogTests(unittest.TestCase):
             {
                 "issue_review": frozenset({"READY"}),
                 "implement": frozenset({"IMPLEMENTED"}),
-                "resolve": frozenset({"RESOLVED", "PARTIALLY_RESOLVED"}),
+                "resolve": frozenset({"RESOLVED", "PARTIALLY_RESOLVED", "LOCAL_PREPARED"}),
                 "review": frozenset({"APPROVED", "CHANGES_REQUESTED"}),
                 "rereview": frozenset({"APPROVED", "CHANGES_REQUESTED"}),
             },

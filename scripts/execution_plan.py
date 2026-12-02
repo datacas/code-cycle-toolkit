@@ -159,7 +159,7 @@ STAGES: tuple[StageDefinition, ...] = (
         "resolve", "resolve", "Resolve valid review findings",
         "ORCHESTRATION_RESULT", WorkspacePolicy.WORKSPACE_WRITE, True,
         ("comment", "push_branch"), "cc-resolve-comments",
-        completes_with=frozenset({"RESOLVED", "PARTIALLY_RESOLVED"}),
+        completes_with=frozenset({"RESOLVED", "PARTIALLY_RESOLVED", "LOCAL_PREPARED"}),
     ),
     StageDefinition(
         "rereview", "rereview", "Verify fixes and review the current change",

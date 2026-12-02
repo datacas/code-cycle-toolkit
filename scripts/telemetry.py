@@ -172,6 +172,9 @@ STOP_REASONS = frozenset({
     "publication_violation", "publication_unverified",
     "suspected_external_change", "review_target_changed",
     "verification_unverified",
+    # Local-only resolution candidate validation.
+    "local_prepared", "candidate_mismatch", "candidate_state_missing",
+    "publication_reconciliation",
 })
 
 #: Who ran the review a cycle closed on (schema 22); `review_contract` defines them.
@@ -277,7 +280,7 @@ FIELD_SPECS: dict[str, tuple[str, frozenset | None]] = {
     })),
     "status": ("token", frozenset({
         "APPROVED", "CHANGES_REQUESTED", "BLOCKED", "FAILED", "RESOLVED",
-        "PARTIALLY_RESOLVED", "IMPLEMENTED", "READY_FOR_MANUAL_MERGE",
+        "PARTIALLY_RESOLVED", "LOCAL_PREPARED", "IMPLEMENTED", "READY_FOR_MANUAL_MERGE",
         "HUMAN_INTERVENTION", "VERIFICATION_INCOMPLETE", "IN_PROGRESS", "READY", "NEEDS_REFINEMENT",
         AWAITING_CI_STATUS,
     })),
