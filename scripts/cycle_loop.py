@@ -107,6 +107,10 @@ class StageLoop:
                           "approved comment repair failed or could not be verified; use manual repair")
                 return self.stop(reason, reported=reported, stop_reason="triage_repair_blocked")
         if self.start_from in self.api.RESUMES:
+            if self.start_from == "resolve" and self.state.change_request_id:
+                stopped = self.lock_change_request(self.state.change_request_id)
+                if stopped is not None:
+                    return stopped
             stopped = self.seed_history()
             if stopped is not None:
                 return stopped
@@ -393,6 +397,73 @@ class StageLoop:
                 escalation_finding_ids=escalation_ids)
             if stopped is not None:
                 return stopped
+            if self.local_only:
+                if resolved.status != "LOCAL_PREPARED":
+                    return self.stop(
+                        "local-only resolution must report LOCAL_PREPARED; "
+                        "the reported result is not a prepared candidate",
+                        "BLOCKED", reported=resolved,
+                        stop_reason="stage_not_completed")
+                unresolved = (resolved.payload or {}).get("unresolved_findings")
+                if not isinstance(unresolved, list) or unresolved:
+                    return self.stop(
+                        "local-only resolution must report an empty unresolved_findings list "
+                        "before the candidate can be prepared",
+                        "BLOCKED", reported=resolved,
+                        stop_reason="stage_not_completed")
+                # Local resolution is a prepared candidate, not a remotely
+                # applied RESOLVED result or a merge-readiness decision.
+                barrier = self.verification_barrier()
+                if barrier is not None:
+                    return barrier
+                head = (resolved.payload or {}).get("head_sha")
+                tree = (resolved.payload or {}).get("tree_sha")
+                local_head = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
+                local_tree = self.api._git_line(self.cwd, ["rev-parse", "HEAD^{tree}"], 30)
+                branch = self.api._git_line(self.cwd, ["branch", "--show-current"], 30)
+                plan = getattr(self, "local_candidate_plan_receipt", None)
+                digest = plan.get("digest") if isinstance(plan, dict) else None
+                plan_matches = (
+                    isinstance(plan, dict)
+                    and isinstance(plan.get("plan_id"), str)
+                    and bool(plan["plan_id"])
+                    and type(plan.get("revision")) is int
+                    and plan["revision"] > 0
+                    and isinstance(digest, str)
+                    and self.api.re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+                    and all((resolved.payload or {}).get(key) == plan[key]
+                            for key in ("plan_id", "revision", "digest"))
+                )
+                if (head != local_head or tree != local_tree
+                        or not isinstance(head, str) or not self.api.FULL_SHA.fullmatch(head)
+                        or not isinstance(tree, str) or not self.api.FULL_SHA.fullmatch(tree)
+                        or not branch or not self.api._clean_worktree(self.cwd)
+                        or not plan_matches):
+                    return self.stop(
+                        "local resolution candidate SHA/tree or execution-plan receipt do not "
+                        "match the clean named worktree and frozen plan; "
+                        "keep the work and inspect it before publication", "BLOCKED",
+                        reported=resolved, stop_reason="candidate_mismatch")
+                try:
+                    remote_head = self.api.probe_change_request(
+                        self.repo_id, self.state.change_request_id, self.cwd).head_sha
+                    unpublished = (self.state.history_store.unpublished_heads(
+                        self.repo_id, self.state.change_request_id, self.cwd, branch,
+                        remote_head or "") if self.state.history_store is not None else None)
+                except (self.api.CycleDriverError, self.api.sqlite3.Error,
+                        self.api.HistoryError) as error:
+                    return self.stop(
+                        f"could not reconcile the local candidate with its change request: {error}; "
+                        "the candidate is retained for inspection", "BLOCKED",
+                        reported=resolved, stop_reason="publication_reconciliation")
+                if not remote_head or unpublished != (remote_head, head):
+                    return self.stop(
+                        "local candidate has no matching durable unpublished-head record; "
+                        "keep the work and inspect its state before publication", "BLOCKED",
+                        reported=resolved, stop_reason="candidate_state_missing")
+                return self.stop(
+                    f"local resolution prepared at {head}; inspect the candidate before publication",
+                    "LOCAL_PREPARED", reported=resolved, stop_reason="local_prepared")
             after_head = (resolved.payload or {}).get("head_sha")
             if review_head is not None and after_head is not None and after_head == review_head:
                 return self.stop("resolution left the reviewed HEAD unchanged; open findings retain "

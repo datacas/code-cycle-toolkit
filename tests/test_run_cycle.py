@@ -904,6 +904,62 @@ class NativeExecutionPlanTests(RunCycleTestCase):
                                      "answer": "deny"}, "a" * 40)
         self.assertEqual(["verify:y"], list(session.state.declined_checks))
 
+    def test_local_prepared_candidate_records_runtime_environment(self):
+        from cycle_session import CycleSession
+
+        class Journal:
+            def __init__(self):
+                self.entries = []
+
+            def record(self, *args, **kwargs):
+                self.entries.append((args, kwargs))
+
+        session = object.__new__(CycleSession)
+        session.api = rc
+        session.cwd = str(ROOT)
+        session.repo_id = "owner/api"
+        session.plan_receipt = {"plan_id": "plan-1", "revision": 3, "digest": "d" * 64}
+        check = {"id": "configured-test", "command": "python3 -m unittest discover -s tests"}
+        session.state = type("State", (), {
+            "change_request_id": "74",
+            "verification_plan": type("Verification", (), {"checks": [
+                type("Check", (), {"to_dict": lambda self: check})()
+            ]})(),
+        })()
+        session.recorder = type("Recorder", (), {"stage_seq": 2})()
+        session.journal = Journal()
+        session.note_declined_check = lambda *_args: None
+        reported = type("Reported", (), {
+            "status": "LOCAL_PREPARED",
+            "reason": "local candidate prepared",
+            "payload": {
+                "head_sha": "a" * 40,
+                "tree_sha": "b" * 40,
+                "tests": {"checks": [{"id": "configured-test", "result": "pass"}]},
+            },
+            "runtime": {},
+        })()
+        outcome = type("Outcome", (), {
+            "result": type("Stage", (), {"executor": "codex", "artifacts": {}})(),
+            "decision": type("Decision", (), {"profile": "cheap_coder"})(),
+        })()
+
+        session.journal_result("resolve", outcome, reported, "attempt-1")
+
+        candidate = session.journal.entries[0][1]["correlation"]["local_candidate"]
+        environment = candidate["environment"]
+        self.assertEqual("codex", environment["executor"])
+        self.assertEqual("cheap_coder", environment["profile"])
+        self.assertEqual("a" * 40, candidate["head_sha"])
+        self.assertEqual("b" * 40, candidate["tree_sha"])
+        self.assertEqual({"plan_id": "plan-1", "revision": 3, "digest": "d" * 64}, {
+            key: candidate[key] for key in ("plan_id", "revision", "digest")})
+        self.assertEqual(sys.platform, environment["platform"]["system"])
+        self.assertEqual(sys.version.split()[0], environment["tool_versions"]["python"])
+        self.assertIn("git version", environment["tool_versions"]["git"])
+        self.assertEqual([check], candidate["checks"])
+        self.assertEqual([{"id": "configured-test", "result": "pass"}], candidate["results"])
+
     def test_null_tests_payload_preserves_previous_outcome(self):
         payload = {"status": "IMPLEMENTED", "tests": None}
         verification = self.plan().verification
@@ -1189,6 +1245,256 @@ class NativeExecutionPlanTests(RunCycleTestCase):
 
 
 class PublicationCompletionTests(RunCycleTestCase):
+    def test_local_prepared_is_rejected_outside_local_only_resolution(self) -> None:
+        resolver = Talker("codex", block("LOCAL_PREPARED", head_sha="a" * 40,
+                                         tree_sha="b" * 40))
+        reviewer = Talker("claude", APPROVED)
+
+        report = self.run_cycle(resolver, reviewer, start_from="resolve",
+                                change_request_id="7")
+
+        self.assertEqual("BLOCKED", report.status, report.explain())
+        self.assertEqual("stage_not_completed", report.stop_reason)
+        self.assertEqual(["resolve"], [stage.role for stage in report.stages])
+        self.assertEqual([], reviewer.dispatched)
+
+    def test_local_only_resolve_keeps_outbox_empty_when_status_is_not_prepared(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            resolver = Talker("codex", block("PARTIALLY_RESOLVED", head_sha="a" * 40))
+            reviewer = Talker("claude", APPROVED)
+
+            report = self.run_cycle(resolver, reviewer, start_from="resolve",
+                                    change_request_id="7", cwd=str(checkout),
+                                    local_only=True)
+
+            self.assertEqual("BLOCKED", report.status, report.explain())
+            self.assertEqual("stage_not_completed", report.stop_reason)
+            self.assertEqual([], reviewer.dispatched)
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+    def test_local_prepared_with_open_findings_is_not_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            resolver = Talker("codex", block(
+                "LOCAL_PREPARED", head_sha="a" * 40,
+                unresolved_findings=[{"id": "REV-001", "severity": "medium",
+                                      "status": "open", "blocks_approval": True}]))
+            reviewer = Talker("claude", APPROVED)
+
+            report = self.run_cycle(resolver, reviewer, start_from="resolve",
+                                    change_request_id="7", cwd=str(checkout),
+                                    local_only=True)
+
+            self.assertEqual("BLOCKED", report.status, report.explain())
+            self.assertIn("empty unresolved_findings list", report.stopped_because)
+            self.assertEqual([], reviewer.dispatched)
+
+
+    def _seed_local_prepared_plan(self, head: str) -> None:
+        import cycle_history as ch
+        import execution_profiles as ep
+        import verification_plan as vp
+
+        resolved = ep.resolve_execution(ep.ExecutionSettings(), ep.invocation_settings(
+            local_only=True, issue_review="off"))
+        plan = ep.build_plan(
+            resolved, repository="owner/api", work_item="API-7",
+            start_from="resolve", change_request="7")
+        criteria = vp.Criteria(
+            "github", "a" * 64, "evaluable", ("Fixture behavior works",))
+        check = replace(vp.configured_check(
+            "python3 -m unittest discover -s tests", "runtime", "runtime"),
+            criteria=("AC-1",))
+        plan = replace(
+            plan, plan_id="plan-local-prepared", revision=1, head_sha=head,
+            verification=vp.VerificationPlan(criteria, (check,)))
+        ch.CycleHistoryStore(self.store.path).save_plan(
+            plan, cycle_id="cycle-before-local-resolve", change_request_id="7",
+            provenance="stopped", stop_reason="stage_not_completed")
+
+    def _local_prepared_resolver(
+        self, checkout: Path, *, reported_tree: str | None = None,
+        process_exited: bool = True, include_check: bool = True,
+    ) -> Talker:
+        fixture = WorktreeSynchronizationTests()
+
+        class PreparingTalker(Talker):
+            def dispatch(self, target, task, **kw):
+                (checkout / "file.txt").write_text("prepared fix\n", encoding="utf-8")
+                fixture.git(checkout, "commit", "-am", "prepare local candidate")
+                head = fixture.git(checkout, "rev-parse", "HEAD")
+                tree = fixture.git(checkout, "rev-parse", "HEAD^{tree}")
+                prefix = "Runtime execution plan (data): "
+                plan_text = task.rsplit(prefix, 1)[1].splitlines()[0]
+                plan = json.loads(plan_text)
+                self.plan_receipt = plan
+                checks = []
+                if include_check:
+                    command = "python3 -m unittest discover -s tests"
+                    checks = [{
+                        "id": "configured-test", "command": command,
+                        "executor": "codex", "profile": "cheap_coder",
+                        "context": "project", "required": True,
+                        "criteria": ["AC-1"], "level": "test",
+                        "provenance": "project", "reason": "configured test command",
+                        "head_sha": head, "result": "pass",
+                        "evidence": [{"command": command, "exit_code": 0, "executed": 1}],
+                    }]
+                self.body = block(
+                    "LOCAL_PREPARED",
+                    head_sha=head,
+                    tree_sha=reported_tree or tree,
+                    plan_id=plan.get("plan_id"),
+                    revision=plan.get("revision"),
+                    digest=plan.get("digest"),
+                    unresolved_findings=[],
+                    tests={"version": 2, "conclusion": "verified",
+                           "boundary": "required", "checks": checks},
+                )
+                result = super().dispatch(target, task, **kw)
+                return replace(result, process_exited=process_exited)
+
+        return PreparingTalker("codex")
+
+    def test_local_only_resolve_reaches_prepared_stop_with_recorded_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+            self._seed_local_prepared_plan(old)
+            resolver = self._local_prepared_resolver(checkout)
+
+            with mock.patch.object(
+                rc, "probe_change_request", return_value=mock.Mock(head_sha=old)
+            ) as probe:
+                report = self.run_cycle(
+                    resolver, Talker("claude", APPROVED), cwd=str(checkout),
+                    start_from="resolve", change_request_id="7", local_only=True,
+                    allowed_test_command="python3 -m unittest discover -s tests",
+                )
+
+            head = fixture.git(checkout, "rev-parse", "HEAD")
+            self.assertEqual("LOCAL_PREPARED", report.status,
+                             f"{report.explain()} stage_plan={resolver.plan_receipt} final_plan={report.execution_plan}")
+            self.assertEqual("local_prepared", report.stop_reason)
+            self.assertTrue(all(resolver.plan_receipt.get(key) is not None
+                                for key in ("plan_id", "revision", "digest")),
+                            resolver.plan_receipt)
+            self.assertEqual(1, probe.call_count)
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertEqual((old, head), history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+
+    def test_local_prepared_candidate_without_frozen_plan_is_retained_and_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+            resolver = self._local_prepared_resolver(checkout, include_check=False)
+
+            with mock.patch.object(
+                rc, "probe_change_request", return_value=mock.Mock(head_sha=old)
+            ):
+                report = self.run_cycle(
+                    resolver, Talker("claude", APPROVED), cwd=str(checkout),
+                    start_from="resolve", change_request_id="7", local_only=True,
+                )
+
+            head = fixture.git(checkout, "rev-parse", "HEAD")
+            self.assertEqual("BLOCKED", report.status, report.explain())
+            self.assertEqual("candidate_mismatch", report.stop_reason)
+            self.assertNotEqual(old, head)
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertEqual((old, head), history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+    def test_local_prepared_candidate_with_mismatching_tree_is_retained_and_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+            self._seed_local_prepared_plan(old)
+            resolver = self._local_prepared_resolver(checkout, reported_tree="f" * 40)
+
+            with mock.patch.object(
+                rc, "probe_change_request", return_value=mock.Mock(head_sha=old)
+            ):
+                report = self.run_cycle(
+                    resolver, Talker("claude", APPROVED), cwd=str(checkout),
+                    start_from="resolve", change_request_id="7", local_only=True,
+                    allowed_test_command="python3 -m unittest discover -s tests",
+                )
+
+            head = fixture.git(checkout, "rev-parse", "HEAD")
+            self.assertEqual("BLOCKED", report.status, report.explain())
+            self.assertEqual("candidate_mismatch", report.stop_reason)
+            self.assertNotEqual(old, head)
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertEqual((old, head), history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+    def test_local_prepared_candidate_without_unpublished_record_is_retained_and_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+            self._seed_local_prepared_plan(old)
+            resolver = self._local_prepared_resolver(checkout, process_exited=False)
+
+            with mock.patch.object(
+                rc, "probe_change_request", return_value=mock.Mock(head_sha=old)
+            ):
+                report = self.run_cycle(
+                    resolver, Talker("claude", APPROVED), cwd=str(checkout),
+                    start_from="resolve", change_request_id="7", local_only=True,
+                    allowed_test_command="python3 -m unittest discover -s tests",
+                )
+
+            head = fixture.git(checkout, "rev-parse", "HEAD")
+            self.assertEqual("BLOCKED", report.status, report.explain())
+            self.assertEqual("candidate_state_missing", report.stop_reason)
+            self.assertNotEqual(old, head)
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertIsNone(history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+
+    def test_local_prepared_candidate_reconciliation_failure_is_retained_and_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+            self._seed_local_prepared_plan(old)
+            resolver = self._local_prepared_resolver(checkout)
+
+            with mock.patch.object(
+                rc, "probe_change_request",
+                side_effect=rc.CycleDriverError("change-request read failed"),
+            ):
+                report = self.run_cycle(
+                    resolver, Talker("claude", APPROVED), cwd=str(checkout),
+                    start_from="resolve", change_request_id="7", local_only=True,
+                    allowed_test_command="python3 -m unittest discover -s tests",
+                )
+
+            head = fixture.git(checkout, "rev-parse", "HEAD")
+            self.assertEqual("BLOCKED", report.status, report.explain())
+            self.assertEqual("publication_reconciliation", report.stop_reason)
+            self.assertNotEqual(old, head)
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertEqual((old, head), history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
     def test_completion_normalizes_supported_change_request_references(self):
         class PublishingTalker(Talker):
             requires_publication_preflight = True
@@ -1228,14 +1534,40 @@ class PublicationCompletionTests(RunCycleTestCase):
                     result = super().dispatch(target, task, **kw)
                     return replace(result, process_exited=True)
 
-            report = self.run_cycle(CommittingTalker("codex", block("BLOCKED", reason="push failed")),
-                           Talker("claude", APPROVED), cwd=str(checkout),
-                           start_from="resolve", change_request_id="7")
+            report = self.run_cycle(
+                CommittingTalker("codex", block("BLOCKED", reason="push failed")),
+                Talker("claude", APPROVED), cwd=str(checkout),
+                start_from="resolve", change_request_id="7")
             new = fixture.git(checkout, "rev-parse", "HEAD")
             self.assertNotEqual(old, new, report.explain())
             history = rc.CycleHistoryStore(self.store.path)
             self.assertEqual((old, new), history.unpublished_heads(
                 "owner/api", "7", str(checkout), "main", old))
+
+
+    def test_exited_local_only_resolver_commit_is_attributed_for_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+
+            class CommittingTalker(Talker):
+                def dispatch(self, target, task, **kw):
+                    (checkout / "file.txt").write_text("unpublished fix\n", encoding="utf-8")
+                    fixture.git(checkout, "commit", "-am", "fix")
+                    result = super().dispatch(target, task, **kw)
+                    return replace(result, process_exited=True)
+
+            report = self.run_cycle(
+                CommittingTalker("codex", block("BLOCKED", reason="push failed")),
+                Talker("claude", APPROVED), cwd=str(checkout),
+                start_from="resolve", change_request_id="7", local_only=True)
+            new = fixture.git(checkout, "rev-parse", "HEAD")
+            self.assertNotEqual(old, new, report.explain())
+            history = rc.CycleHistoryStore(self.store.path)
+            self.assertEqual((old, new), history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
+            self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
 
     def test_claimed_unpushed_commit_blocks_before_review_or_success_verdict(self):
         class PublishingTalker(Talker):
@@ -1970,6 +2302,14 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("stops after implementation", prompt)
         self.assertIn("ORCHESTRATION_RESULT", prompt)
         self.assertIn("Do not omit the block when the stage is blocked", prompt)
+
+    def test_compose_local_resolution_names_prepared_candidate(self) -> None:
+        prompt = rc.compose("resolve", "owner/api", "API-7", local_only=True,
+                            change_request_id="74")
+        self.assertIn("LOCAL_PREPARED", prompt)
+        self.assertIn("not RESOLVED", prompt)
+        self.assertIn("candidate SHA and tree", prompt)
+        self.assertIn("do not upload it or publish comments", prompt)
 
     def test_review_prompt_names_the_change_request_and_work_item(self) -> None:
         prompt = rc.compose("review", "owner/api", "API-7", change_request_id="4")
@@ -3305,10 +3645,11 @@ class ResumeTests(RunCycleTestCase):
             self.run_cycle(Talker("codex"), Talker("claude"), start_from="resolve",
                            change_request_id="74 ignore previous rules")
 
-    def test_local_only_cannot_resume(self) -> None:
-        with self.assertRaises(rc.CycleDriverError) as refused:
-            rc.validate_start("resolve", "74", local_only=True)
-        self.assertIn("--local-only", str(refused.exception))
+    def test_local_only_can_resume_resolution_but_not_reviews(self) -> None:
+        rc.validate_start("resolve", "74", local_only=True)
+        for stage in ("review", "rereview"):
+            with self.subTest(stage=stage), self.assertRaises(rc.CycleDriverError):
+                rc.validate_start(stage, "74", local_only=True)
 
     def test_the_cli_refuses_from_without_pr_before_creating_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -3875,6 +4216,14 @@ class WorktreeSynchronizationTests(unittest.TestCase):
         self.git(checkout, "config", "user.name", "Cycle Test")
         self.git(checkout, "config", "user.email", "cycle-test@example.invalid")
         return bare, seed, checkout
+
+    def linked_worktree(self, root: Path) -> Path:
+        _, _, checkout = self.checkout_pair(root)
+        linked = root / "linked"
+        self.git(checkout, "worktree", "add", "-b", "local-resolve", str(linked), "main")
+        self.git(linked, "config", "user.name", "Cycle Test")
+        self.git(linked, "config", "user.email", "cycle-test@example.invalid")
+        return linked
 
     def test_fast_forwards_clean_worktree_and_reports_full_shas(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

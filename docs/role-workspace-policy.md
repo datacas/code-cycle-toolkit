@@ -116,6 +116,12 @@ same upload after a failure; it creates no new commit. On resume, reuse an
 existing success publication rather than duplicating it. Bitbucket and Orca
 transport recovery are not verified by this GitHub native path.
 
+`--local-only` is also available for an explicit `resolve` resume. That path
+uses the existing linked worktree, grants the resolve role no publication
+permissions, and suppresses remote triage and progress comment writes. It records a
+local `LOCAL_PREPARED` result after required checks and candidate SHA/tree
+validation. It does not publish or imply remote completion.
+
 ## Publication audit
 
 The cycle never merges, force-pushes or deletes refs. A stage's command table

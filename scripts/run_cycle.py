@@ -230,8 +230,8 @@ STRUCTURED_REQUEST = (
 # and the CLI invocation, so a later operator can tell a safe rehearsal from a
 # run that was allowed to publish changes.
 LOCAL_ONLY_REQUEST = (
-    "Safety boundary: work only in the supplied cwd linked worktree. This local-only "
-    "cycle stops after implementation; keep all changes local, and do not push, "
+    "Safety boundary: work only in the supplied cwd linked worktree. Keep all "
+    "changes local, and do not push, "
     "merge, publish issue or review comments, or create a pull request."
 )
 
@@ -1293,6 +1293,19 @@ def compose(role: str, repo_id: str, task_id: str, instruction: str = "",
         parts.append(f"The supplied per-dispatch TMPDIR is `{temporary_directory}`.")
     if local_only:
         parts.append(LOCAL_ONLY_REQUEST)
+        if role == "resolve":
+            parts.append(
+                "Prepare the resolution locally for inspection. Report LOCAL_PREPARED, "
+                "not RESOLVED: the pull request has not received this candidate. "
+                "Commit the verified candidate on the existing working branch, "
+                "but do not upload it or publish comments. "
+                "Include the exact candidate SHA and tree, verification check identities "
+                "and results, safe environment metadata (executor, profile, platform, "
+                "and tool versions; never secret values), and the plan receipt's exact "
+                "plan_id, revision, and digest fields."
+            )
+        elif role == "implement":
+            parts.append("This local-only rehearsal stops after implementation.")
     parts.append(STRUCTURED_REQUEST)
     prompt = " ".join(parts)
     if journal_context:
@@ -1867,9 +1880,9 @@ def validate_start(start_from: str, change_request_id: str | None,
     if not safe_reference(change_request_id):
         raise CycleDriverError(
             "--pr must be a change-request reference: letters, digits and #._:/-")
-    if local_only:
+    if local_only and start_from != "resolve":
         raise CycleDriverError(
-            f"--local-only stops after implementation; it cannot resume from {start_from}")
+            f"--local-only can resume a local resolution, but not from {start_from}")
 
 
 #: What an implementation told to continue is told, in addition to its task.
@@ -3098,7 +3111,8 @@ def execution_of(args, config: dict[str, Any]) -> ResolvedExecution:
         invocation = invocation_settings(
             execution_profile=getattr(args, "execution_profile", None),
             objective=getattr(args, "objective", None),
-            local_only=getattr(args, "local_only", False),
+            local_only=(getattr(args, "local_only", False)
+                        and getattr(args, "start_from", "implement") == "implement"),
             stages=getattr(args, "stage", None) or (),
             issue_review=getattr(args, "issue_review", None),
         )

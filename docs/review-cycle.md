@@ -148,6 +148,22 @@ stage verifies both the remote branch ref and PR head before claiming success;
 the runtime blocks completion when the claimed SHA differs from the PR head.
 See [the publication path](role-workspace-policy.md#github-upload-from-a-writing-stage).
 
+### Local resolution preparation
+
+For an existing change request, `--from resolve --pr <id> --local-only` runs
+resolution in an explicitly selected linked worktree without writing remote
+comments or pushing. The resolver reports `LOCAL_PREPARED`, the full candidate
+SHA and tree, the frozen plan receipt, and verification evidence. The runtime
+checks the SHA and tree against the clean named worktree, requires the
+`plan_id`, `revision`, and `digest` to match the receipt given to the resolver,
+and runs the required verification barrier before returning that status. A
+missing or mismatched plan receipt blocks while retaining the candidate for
+inspection. Inspect the candidate before publishing it. `LOCAL_PREPARED`
+records local work only; it is not `RESOLVED` and does not satisfy review,
+provider CI, or merge requirements. Resume with `--from resolve` without
+`--local-only`; the runtime reuses the recorded candidate and instructs the
+stage to retry only publication, not resolution.
+
 ## CI policy
 
 A cycle runs under one of two CI policies, set by `ci.policy` in `.code-cycle.yml`, by `--ci-policy` for one `run_cycle.py` run, or by `ci_policy=` for one orchestrator invocation. The override wins.

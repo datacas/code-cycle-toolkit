@@ -280,7 +280,7 @@ When orchestrated:
 - if this skill is the complete dispatch task, send exactly one `worker_done`
   after constructing the final result, with both IDs and a short summary;
 - use worker outcome `failed` only for functional status `FAILED`; use
-  `succeeded` for `RESOLVED`, `PARTIALLY_RESOLVED`, and `BLOCKED`.
+  `succeeded` for `LOCAL_PREPARED`, `RESOLVED`, `PARTIALLY_RESOLVED`, and `BLOCKED`.
 
 Never put host-specific orchestration commands on the manual path, and do not
 dispatch a rereview.
@@ -825,8 +825,15 @@ gh api graphql -F threadId=<thread-id> -f query='mutation($threadId: ID!) { reso
 The first reads the change request's threads, the second replies in one, and
 the third resolves one. On another code host, use its configured tooling.
 
-Finish with a change-request summary that groups applied fixes, debated or rejected
-comments, verification results, CI state when available and residual risks —
+When the caller explicitly requests a local preparation with no publication,
+finish after resolution and local verification without pushing, commenting, or
+resolving remote threads. Report `LOCAL_PREPARED`, with the exact candidate SHA
+and tree, frozen check identities and results, environment, and plan digest.
+This status means the candidate is ready for inspection; it does not mean the
+change request is resolved or merge-ready.
+
+Otherwise, finish with a change-request summary that groups applied fixes,
+debated or rejected comments, verification results, CI state when available and residual risks —
 plus the `ORCHESTRATION_RESULT` block collapsed inside a `<details>` element,
 **only when that block is enabled** and it is not going to the response instead
 (see *Where the block goes*). Publish that summary on the change request while
@@ -869,6 +876,9 @@ END_ORCHESTRATION_RESULT
 
 Use these functional statuses:
 
+- `LOCAL_PREPARED`: local resolution and required local verification finished,
+  with no remote publication; the candidate needs inspection and a separate
+  publication step;
 - `RESOLVED`: every finding is resolved or justified as not applicable, all
   required verification passed, and required commit/push work completed;
 - `PARTIALLY_RESOLVED`: the skill completed useful resolution work but at least
