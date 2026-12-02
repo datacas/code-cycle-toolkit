@@ -69,8 +69,11 @@ import json, subprocess, sys
 if sys.argv[1:3] == ['auth', 'status']:
     sys.exit(0)
 if sys.argv[1:3] == ['pr', 'view']:
-    head = subprocess.check_output([{self.real_git!r}, '--git-dir', {str(self.bare)!r}, 'rev-parse', 'refs/heads/task-284'], text=True).strip()
-    print(json.dumps({{'headRefOid': head}})); sys.exit(0)
+    head = subprocess.run([{self.real_git!r}, '--git-dir', {str(self.bare)!r}, 'rev-parse',
+                          'refs/heads/task-284'], capture_output=True, text=True)
+    oid = head.stdout.strip() if head.returncode == 0 else None
+    print(json.dumps({{'headRefOid': oid, 'state': 'OPEN', 'headRefName': 'task-284',
+                      'isCrossRepository': False, 'baseRefName': 'main'}})); sys.exit(0)
 print(json.dumps({{'viewerPermission': 'WRITE', 'nameWithOwner': 'owner/repository'}}))
 '''
         for name, content in (("git", git_script), ("gh", gh_script)):
@@ -98,6 +101,80 @@ print(json.dumps({{'viewerPermission': 'WRITE', 'nameWithOwner': 'owner/reposito
     def publish(self):
         return publication.transport("push", "owner/repository", "main",
                                      cwd=str(self.repo), run=self.run_process)
+
+    def prepared(self, run=None):
+        return publication.transport(
+            "push", "owner/repository", "main", cwd=str(self.repo),
+            prepared=("task-284", "7", self.base, self.head), run=run or self.run_process)
+
+    def test_prepared_timeout_after_remote_acceptance_reconciles_without_second_push(self):
+        def run(argv, **options):
+            if "push" in argv and "origin" in argv:
+                # Simulate the transport losing the reply after receive-pack committed the ref.
+                accepted = self.run_process([*argv[:-2], str(self.bare), argv[-1]], **options)
+                self.assertEqual(0, accepted.returncode, accepted.stderr)
+                raise subprocess.TimeoutExpired(argv, 60)
+            return self.run_process(argv, **options)
+
+        result = self.prepared(run)
+        self.assertEqual("published", result["status"], result)
+        self.assertEqual([124], [a["exit_code"] for a in result["attempts"] if "push" in a["command"]])
+        repeated = self.prepared()
+        self.assertEqual("published", repeated["status"], repeated)
+        self.assertFalse(any("push" in item["command"] for item in repeated["attempts"]))
+        self.assertEqual(self.head, self.git("rev-parse", "HEAD"))
+
+        self.git("--git-dir", str(self.bare), "update-ref", "refs/heads/task-284", self.base, self.head)
+        reconciled = publication.transport(
+            "reconcile", "owner/repository", "main", cwd=str(self.repo),
+            prepared=("task-284", "7", self.base, self.head), run=self.run_process)
+        self.assertIn("no longer point to the candidate", reconciled["error"])
+        self.assertFalse(any("push" in item["command"] for item in reconciled["attempts"]))
+
+    def test_prepared_refuses_divergence(self):
+        other = self.git("commit-tree", "HEAD^{tree}", "-p", self.base, "-m", "other writer")
+        self.git("push", str(self.bare), f"{other}:refs/heads/task-284")
+        result = self.prepared()
+        self.assertIn("remote branch moved", result["error"])
+        self.assertFalse(any("push" in item["command"] for item in result["attempts"]))
+        self.assertEqual(other, self.git("--git-dir", str(self.bare), "rev-parse", "refs/heads/task-284"))
+
+    def test_prepared_advertisement_guard_and_server_rejection_preserve_the_candidate(self):
+        ref = "refs/heads/task-284"
+        server_hook = self.bare / "hooks" / "pre-receive"
+        server_hook.write_text("#!/bin/sh\necho 'server rejected update' >&2\nexit 1\n")
+        server_hook.chmod(0o700)
+        result = self.prepared()
+        self.assertEqual("failed", result["status"])
+        self.assertTrue(any("server rejected update" in item["error"] for item in result["attempts"]))
+        self.assertEqual(self.base, self.git("--git-dir", str(self.bare), "rev-parse", ref))
+        server_hook.unlink()
+
+        def run(argv, **options):
+            if "push" in argv and "code-cycle-publication" in argv:
+                self.git("--git-dir", str(self.bare), "update-ref", "-d", ref, self.base)
+            return self.run_process(argv, **options)
+
+        raced = self.prepared(run)
+        self.assertEqual("failed", raced["status"])
+        self.assertTrue(any("advertisement" in item["error"] for item in raced["attempts"]))
+        self.assertEqual("", self.git("--git-dir", str(self.bare), "for-each-ref", ref))
+        self.assertEqual(self.head, self.git("rev-parse", "HEAD"))
+
+    def test_prepared_waits_for_pr_head_after_a_successful_push(self):
+        def run(argv, **options):
+            result = self.run_process(argv, **options)
+            if argv[:3] == ["gh", "pr", "view"]:
+                pull = json.loads(result.stdout)
+                result.stdout = json.dumps({**pull, "headRefOid": self.base})
+            return result
+
+        result = self.prepared(run)
+        self.assertIn("heads disagree", result["error"])
+        self.assertEqual(self.head, result["remote_head_sha"])
+        confirmed = self.prepared()
+        self.assertEqual("published", confirmed["status"])
+        self.assertFalse(any("push" in item["command"] for item in confirmed["attempts"]))
 
     def test_runtime_gh_calls_receive_telemetry_defaults(self):
         self.publish()

@@ -230,6 +230,11 @@ The configurable stages are `issue_review`, `implement`, `verify`, `review`, `se
 The native driver executes the resolved plan for all five profiles. A requested
 profile is never replaced by `standard`. Stage overrides cannot remove mandatory
 checks, security requirements, publication guarantees or human review.
+`--publish-prepared [SHA]` is an invocation-only upload action for a verified
+candidate from a local-only resolution. The optional SHA records authorization
+for the inspected candidate. Repeating the action without a SHA requires the
+existing matching authorization. See [runtime workflows](workflows.md#runtime-driver-run_cyclepy).
+
 `local_change` from `--objective` or the file applies the local-only workspace
 requirements (`--cwd` linked worktree and `--workspace current`) and stops before
 merge readiness. `verified_change` stops after verification and a clean review

@@ -831,6 +831,9 @@ resolving remote threads. Report `LOCAL_PREPARED`, with the exact candidate SHA
 and tree, frozen check identities and results, environment, and plan digest.
 This status means the candidate is ready for inspection; it does not mean the
 change request is resolved or merge-ready.
+The operator can publish the inspected commit with the runtime's
+`--from resolve --publish-prepared <SHA>` entry point. That upload does not
+dispatch this skill again.
 
 Otherwise, finish with a change-request summary that groups applied fixes,
 debated or rejected comments, verification results, CI state when available and residual risks —

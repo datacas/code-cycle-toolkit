@@ -231,7 +231,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         # only after its existing continuation and publication checks below.
         self.journal.change_request_id = self.state.change_request_id
         correlation = {"head_sha": payload.get("head_sha")}
-        if role == "resolve" and reported.status == "LOCAL_PREPARED":
+        if self.local_only and role == "resolve" and reported.status == "LOCAL_PREPARED":
             plan = self.plan_receipt or {}
             self.local_candidate_plan_receipt = {
                 key: plan.get(key) for key in ("plan_id", "revision", "digest")
@@ -242,26 +242,29 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             reported_tests = payload.get("tests")
             results = (reported_tests.get("checks", [])
                        if isinstance(reported_tests, dict) else [])
+            executor = outcome.result.executor if outcome.result else None
+            profile = outcome.decision.profile if outcome.decision else None
+            platform_info = {"system": sys.platform, "release": platform.release(),
+                             "machine": platform.machine()}
+            tool_versions = {
+                "python": sys.version.split()[0],
+                "git": self.api._git_line(self.cwd, ["--version"], 30) if self.cwd else None,
+            }
+            # Journal correlation values are bounded individually. Keep the
+            # environment readable even when the nested summary is clipped.
+            correlation.update(
+                executor=executor, profile=profile,
+                platform_system=sys.platform, platform_release=platform_info["release"],
+                platform_machine=platform_info["machine"],
+                python_version=tool_versions["python"], git_version=tool_versions["git"])
             correlation["local_candidate"] = {
                 "head_sha": payload.get("head_sha"),
                 "tree_sha": payload.get("tree_sha"),
                 "plan_id": plan.get("plan_id"),
                 "revision": plan.get("revision"),
                 "digest": plan.get("digest"),
-                "environment": {
-                    "executor": outcome.result.executor if outcome.result else None,
-                    "profile": outcome.decision.profile if outcome.decision else None,
-                    "platform": {
-                        "system": sys.platform,
-                        "release": platform.release(),
-                        "machine": platform.machine(),
-                    },
-                    "tool_versions": {
-                        "python": sys.version.split()[0],
-                        "git": self.api._git_line(self.cwd, ["--version"], 30)
-                        if self.cwd else None,
-                    },
-                },
+                "environment": {"executor": executor, "profile": profile,
+                                "platform": platform_info, "tool_versions": tool_versions},
                 "checks": checks,
                 "results": results,
             }

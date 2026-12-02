@@ -144,7 +144,10 @@ The verification contract contains:
   `revision`, and `digest` must match the frozen receipt given to the resolver.
   A missing or mismatched receipt blocks with the candidate retained. This does
   not mark the change request remotely resolved or satisfy review, CI, or merge
-  controls.
+  controls. The verified preparation records a post-check plan receipt at the
+  candidate HEAD. Prepared publication validates that exact revision and its
+  required results before reusing local evidence. Authorization and transport
+  outcomes are journaled separately and do not satisfy any verification stage.
 - `results`: append-only check ID, verified HEAD, `pass|fail|unverified`,
   evidence, cause and attempts. Unexecuted results carry an explicit cause;
   a null HEAD is permitted only for an unverified result whose target is unknown.

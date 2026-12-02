@@ -11,6 +11,8 @@ from stage_permissions import GH_CREDENTIAL_STORE
 import issue_review
 import stop_questions
 from cycle_journal import TEXT_LIMIT as JOURNAL_TEXT_LIMIT
+from cycle_journal import events as journal_events
+from prepared_publication import awaiting_upload
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, StageOutcome, StagePolicy
 
@@ -804,6 +806,20 @@ class StageDispatch:
             if stopped is not None:
                 return self.api.Reported(), stopped
             instruction += self.retry_directive(role, change_request_id)
+        if (role == "resolve" and change_request_id and self.policy_host == "github"
+                and self.cwd and self.journal.path and self.journal.path.is_file()):
+            try:
+                rows = journal_events(self.journal.path, self.repo_id, task_id=self.task_id)
+                pending = awaiting_upload(rows, change_request_id)
+            except (self.api.sqlite3.Error, ValueError) as error:
+                return self.api.Reported(), self.stop(
+                    f"could not read prepared resolution state: {error}; local work is retained",
+                    "BLOCKED", stop_reason="candidate_state_missing")
+            if pending:
+                return self.api.Reported(), self.stop(
+                    "a local resolution candidate awaits publication; inspect it and use "
+                    "--publish-prepared with its SHA, or reuse its recorded authorization",
+                    "BLOCKED", stop_reason="publication_unverified")
         if (role in {"resolve", "rereview"} and self.code_host == "github"
                 and change_request_id is not None and self.cwd is not None):
             try:
@@ -816,7 +832,7 @@ class StageDispatch:
                     synchronized = self.api.synchronize_worktree(change_request_id, self.cwd, target_head=target_head)
                 else:
                     instruction += (
-                        " A durable local resolution candidate is already recorded for this "
+                        " An unpublished resolution commit is already recorded for this "
                         "change request. Do not rerun resolution or recreate its commit. "
                         "Reconcile the current PR head and worktree, preserve the recorded "
                         "candidate, and retry only its normal fast-forward publication. If "
