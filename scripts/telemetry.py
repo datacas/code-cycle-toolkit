@@ -172,6 +172,9 @@ STOP_REASONS = frozenset({
     "publication_violation", "publication_unverified",
     "suspected_external_change", "review_target_changed",
     "verification_unverified",
+    # Local-only resolution candidate validation.
+    "local_prepared", "candidate_mismatch", "candidate_state_missing",
+    "publication_reconciliation",
 })
 
 #: Who ran the review a cycle closed on (schema 22); `review_contract` defines them.

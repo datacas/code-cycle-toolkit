@@ -721,9 +721,14 @@ failed during a publishing stage, whoever caused it), `publication_unverified`
 (schema 24: the audited refs or change-request state could not be read; see
 *Publication audit* in `role-workspace-policy.md`), `verification_unverified`
 (schema 25: required check evidence, criteria coverage, or security audit
-completion is unverified; generic CI success cannot clear it), `worktree_dirty`, or
-`worktree_diverged`. The last two stop before changing files when a dirty tree
-or non-fast-forward prevents syncing an open pull request head. A closing row from an earlier version has none, and
+completion is unverified; generic CI success cannot clear it), `local_prepared`
+(a local-only resolve prepared a verified candidate), `candidate_mismatch` (the
+reported candidate SHA, tree, plan, or checkout did not match local state),
+`candidate_state_missing` (the candidate has no durable unpublished record),
+`publication_reconciliation` (the remote publication state could not be safely
+reconciled), `worktree_dirty`, or `worktree_diverged`. The last two stop before
+changing files when a dirty tree or non-fast-forward prevents syncing an open
+pull request head. A closing row from an earlier version has none, and
 `cc-stats` reads it as unknown. A stage row's `reroute_reason` may then be
 `permission_required` or `permission_answered`, or, for a quota stop of a
 writing stage (#503), `checkpoint_handoff` (handed to the fallback from a

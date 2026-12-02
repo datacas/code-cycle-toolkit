@@ -233,6 +233,9 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         correlation = {"head_sha": payload.get("head_sha")}
         if role == "resolve" and reported.status == "LOCAL_PREPARED":
             plan = self.plan_receipt or {}
+            self.local_candidate_plan_receipt = {
+                key: plan.get(key) for key in ("plan_id", "revision", "digest")
+            }
             verification = self.state.verification_plan
             checks = ([check.to_dict() for check in verification.checks]
                       if verification is not None else [])

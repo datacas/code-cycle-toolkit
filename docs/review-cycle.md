@@ -152,14 +152,17 @@ See [the publication path](role-workspace-policy.md#github-upload-from-a-writing
 
 For an existing change request, `--from resolve --pr <id> --local-only` runs
 resolution in an explicitly selected linked worktree without writing remote
-comments or pushing. The resolver reports `LOCAL_PREPARED`, the full candidate SHA and tree,
-and the frozen verification evidence. The runtime compares the SHA and tree to
-the worktree and runs the required verification barrier before returning that
-status. Inspect the candidate before publishing it. `LOCAL_PREPARED` records
-local work only; it is not `RESOLVED` and does not satisfy review, provider CI,
-or merge requirements. Resume with `--from resolve` without `--local-only`;
-the runtime reuses the recorded candidate and instructs the stage to retry only
-publication, not resolution.
+comments or pushing. The resolver reports `LOCAL_PREPARED`, the full candidate
+SHA and tree, the frozen plan receipt, and verification evidence. The runtime
+checks the SHA and tree against the clean named worktree, requires the
+`plan_id`, `revision`, and `digest` to match the receipt given to the resolver,
+and runs the required verification barrier before returning that status. A
+missing or mismatched plan receipt blocks while retaining the candidate for
+inspection. Inspect the candidate before publishing it. `LOCAL_PREPARED`
+records local work only; it is not `RESOLVED` and does not satisfy review,
+provider CI, or merge requirements. Resume with `--from resolve` without
+`--local-only`; the runtime reuses the recorded candidate and instructs the
+stage to retry only publication, not resolution.
 
 ## CI policy
 

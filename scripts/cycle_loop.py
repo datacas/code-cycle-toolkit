@@ -421,10 +421,18 @@ class StageLoop:
                 local_head = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
                 local_tree = self.api._git_line(self.cwd, ["rev-parse", "HEAD^{tree}"], 30)
                 branch = self.api._git_line(self.cwd, ["branch", "--show-current"], 30)
-                plan = self.plan_receipt or {}
-                plan_matches = all(
-                    (resolved.payload or {}).get(key) == plan.get(key)
-                    for key in ("plan_id", "revision", "digest")
+                plan = getattr(self, "local_candidate_plan_receipt", None)
+                digest = plan.get("digest") if isinstance(plan, dict) else None
+                plan_matches = (
+                    isinstance(plan, dict)
+                    and isinstance(plan.get("plan_id"), str)
+                    and bool(plan["plan_id"])
+                    and type(plan.get("revision")) is int
+                    and plan["revision"] > 0
+                    and isinstance(digest, str)
+                    and self.api.re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+                    and all((resolved.payload or {}).get(key) == plan[key]
+                            for key in ("plan_id", "revision", "digest"))
                 )
                 if (head != local_head or tree != local_tree
                         or not isinstance(head, str) or not self.api.FULL_SHA.fullmatch(head)
