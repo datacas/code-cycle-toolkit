@@ -34,6 +34,7 @@ def latest_preparation(rows: list[dict[str, Any]], request: str) -> dict[str, An
                  and row["role"] == "resolve"
                  and (row["component"] == PREPARED
                       or (row["component"] == "runtime" and row["status"] == "LOCAL_PREPARED"
+                          and isinstance(row["correlation"], dict)
                           and "local_candidate" in row["correlation"]))),
                 None)
 
@@ -89,6 +90,8 @@ def publish(api: Any, database: Path, repo: str, task: str, request: str, cwd: s
         if row is None or row["component"] != PREPARED or row["status"] != "verified":
             raise HistoryError("no durable verified preparation exists for this work item and pull request")
         candidate = row["correlation"]
+        if not isinstance(candidate, dict) or not candidate:
+            raise HistoryError("the prepared candidate journal record is missing or corrupt")
         head, tree, old = (candidate.get(key, "") for key in ("head_sha", "tree_sha", "old_head"))
         branch = candidate.get("branch")
         if (not all(isinstance(sha, str) and SHA.fullmatch(sha) for sha in (head, tree, old))

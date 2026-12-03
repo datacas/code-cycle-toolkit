@@ -402,7 +402,13 @@ class CycleHistoryStore:
         if row is None:
             raise HistoryError("the prepared candidate's verification plan is missing")
         record = dict(row)
-        record["payload"] = json.loads(record["payload"])
+        try:
+            payload = json.loads(record["payload"])
+        except (TypeError, ValueError) as error:
+            raise HistoryError("the prepared candidate has a corrupt execution plan") from error
+        if not isinstance(payload, dict):
+            raise HistoryError("the prepared candidate has a corrupt execution plan")
+        record["payload"] = payload
         return record
 
     # -- writer lock -------------------------------------------------------

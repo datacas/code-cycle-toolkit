@@ -1443,10 +1443,16 @@ class PublicationCompletionTests(RunCycleTestCase):
             with self.assertRaisesRegex(rc.HistoryError, "current configured test differs"):
                 prepared_publication.publish(*settings, "", "python3 -m unittest", upload=uploaded)
             with contextlib.closing(sqlite3.connect(self.store.path)) as conn:
-                conn.execute("UPDATE cycle_execution_plans SET payload = '{}' WHERE digest = ?",
+                conn.execute("UPDATE cycle_execution_plans SET payload = '[]' WHERE digest = ?",
                              (prepared["correlation"]["digest"],))
                 conn.commit()
             with self.assertRaisesRegex(rc.HistoryError, "corrupt execution plan"):
+                prepared_publication.publish(*settings, "", configured, upload=uploaded)
+            with contextlib.closing(sqlite3.connect(self.store.path)) as conn:
+                conn.execute("UPDATE journal_events SET correlation = 'null' WHERE event_id = ?",
+                             (prepared["event_id"],))
+                conn.commit()
+            with self.assertRaisesRegex(rc.HistoryError, "candidate journal record is missing or corrupt"):
                 prepared_publication.publish(*settings, "", configured, upload=uploaded)
             self.assertEqual(2, uploaded.call_count)
             self.assertEqual(head, fixture.git(checkout, "rev-parse", "HEAD"))
