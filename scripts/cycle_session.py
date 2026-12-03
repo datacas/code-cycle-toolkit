@@ -32,6 +32,12 @@ else:
     from workspace_setup import commit_setup, own_file
     from cycle_plan import PlanRuntime
 
+
+def stop_cause_entries(primary: str, independent: list[str]) -> list[str]:
+    """Keep stop causes as unique text entries in a stable order."""
+    return list(dict.fromkeys([*primary.splitlines(), *sorted(independent)]))
+
+
 class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, StageLoop):
     def __init__(self, api: Any, options: dict[str, Any]):
         # The facade supplies dependencies so existing integrations keep
@@ -441,21 +447,24 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             because += "; " + self.declined_summary()
         self.save_plan("stopped", stop_reason=stop_reason)
         self.control.move("stop")
+        refusals = self.journal.refusals(stage_seq=self.recorder.stage_seq)
+        extra_causes = []
         if self.report.stages and self.report.stage_details:
             # The exact command a permission stopped, in the stop line, so a
             # person can authorize it once and resume (#142).
             denied = self.report.stage_details[-1].blocked_commands
-            if denied and not refusals_are_warnings:
+            refused_commands = {item.get("command") for item in refusals}
+            if (denied and not refusals_are_warnings
+                    and denied[0] not in refused_commands):
                 more = f" (and {len(denied) - 1} more)" if len(denied) > 1 else ""
-                because += (f"; blocked command in the {self.report.stages[-1].role} stage: "
-                            f"`{denied[0]}`{more}")
-        self.report.stopped_because = because
+                extra_causes.append(
+                    f"blocked command in the {self.report.stages[-1].role} stage: "
+                    f"`{denied[0]}`{more}")
         self.report.status = status
         self.report.iterations = self.recorder.iteration
         self.report.stop_reason = stop_reason
         if reported is not None:
             self.report.reason = reported.reason
-        refusals = self.journal.refusals(stage_seq=self.recorder.stage_seq)
         for refusal in refusals:
             citation = (f"refused by {refusal['component']}: {refusal['command'] or '(no command)'}"
                         f" — {refusal['reason']}")
@@ -464,8 +473,13 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                 # warning; the hook's refusal joins it there.
                 if self.report.stage_details and citation not in self.report.stage_details[-1].warnings:
                     self.report.stage_details[-1].warnings.append(citation)
-            elif citation not in because:
-                because += f"; {citation}"
+            else:
+                extra_causes.append(citation)
+        # Keep the existing string field, but give each independent cause its
+        # own stable text entry. Deduplication prevents the same refusal from
+        # appearing both through the blocked-command and journal paths.
+        causes = stop_cause_entries(because, extra_causes)
+        because = "\n".join(causes)
         self.report.stopped_because = because
         self.journal.record("stop", stage_seq=self.recorder.stage_seq,
                        role=self.report.stages[-1].role if self.report.stages else None,

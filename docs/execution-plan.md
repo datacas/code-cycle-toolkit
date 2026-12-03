@@ -220,6 +220,23 @@ Completed stage states are retained when the policy and HEAD still match.
 Analysis such as
 #127 can read this metadata without reading prompts.
 
+### Rejected review receipts on resume
+
+A rejected receipt in a trusted change-request comment is never used as review
+evidence. The runtime reports the invalid field, the carrying comment's ID and
+URL, and the receipt's declared attempt ID (or `unknown`). It compares that
+declared ID with the last `review` or `rereview` dispatch recorded in the local
+journal for this change request and current head. A match stops resume with a
+diagnosis; a different ID, or no matching journal dispatch, is reported as a
+warning and the current head is reviewed again. Stop causes remain separate
+entries so a receipt problem and a command refusal can be diagnosed
+independently.
+
+To recover from a matching rejected receipt, explicitly request a fresh review
+with `--from review` or `--from rereview`. The new dispatch receives a new
+attempt ID and replaces the old gate; it does not accept or repair the rejected
+receipt. No journal or result schema change is needed.
+
 The existing verification-only resume path dispatches `cc-verify` in an isolated
 clone of the current HEAD. It selects only pending required checks, groups them
 by frozen executor/profile and pins each dispatch to that identity. An unavailable
