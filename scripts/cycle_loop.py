@@ -8,7 +8,7 @@ else:
     from cycle_plan import hotfix_problem
 from dataclasses import dataclass, field
 from enum import Enum
-from prepared_publication import PREPARED, workspace_key
+from prepared_publication import PREPARED, ref_key, workspace_key
 
 
 class ControlState(str, Enum):
@@ -472,7 +472,7 @@ class StageLoop:
                         or not self.journal.record(
                             "stage_result", role="resolve", component=PREPARED, status="verified",
                             correlation={"head_sha": head, "tree_sha": tree, "old_head": remote_head,
-                                         "branch": branch, "workspace": workspace_key(self.cwd),
+                                         "branch_sha256": ref_key(branch), "workspace": workspace_key(self.cwd),
                                          **receipt})):
                     return self.stop(
                         "the verified candidate could not be recorded for upload; the work is retained",

@@ -834,6 +834,8 @@ change request is resolved or merge-ready.
 The operator can publish the inspected commit with the runtime's
 `--from resolve --publish-prepared <SHA>` entry point. That upload does not
 dispatch this skill again.
+On a local-only rerun, preserve the existing work and run the required
+verification for the current candidate before reporting `LOCAL_PREPARED`.
 
 Otherwise, finish with a change-request summary that groups applied fixes,
 debated or rejected comments, verification results, CI state when available and residual risks —

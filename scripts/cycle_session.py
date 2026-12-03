@@ -3,6 +3,7 @@ from __future__ import annotations
 import platform
 import sys
 from typing import TYPE_CHECKING, Any
+from prepared_publication import ref_key, workspace_key
 if TYPE_CHECKING:
     from .cycle_journal import events as journal_events
     from .plan_service import reconcile_plan
@@ -257,6 +258,10 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                 platform_system=sys.platform, platform_release=platform_info["release"],
                 platform_machine=platform_info["machine"],
                 python_version=tool_versions["python"], git_version=tool_versions["git"])
+            if self.cwd:
+                branch = self.api._git_line(self.cwd, ["branch", "--show-current"], 30)
+                if branch:
+                    correlation.update(branch_sha256=ref_key(branch), workspace=workspace_key(self.cwd))
             correlation["local_candidate"] = {
                 "head_sha": payload.get("head_sha"),
                 "tree_sha": payload.get("tree_sha"),

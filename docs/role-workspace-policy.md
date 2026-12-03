@@ -127,6 +127,9 @@ upload helper with an explicit fast-forward refspec. It reconciles the branch
 and PR head before retrying and after the write. Git's pre-push check verifies
 the expected advertised old ref and preserves the checkout's existing hook.
 Prepared publication sends no remote comment.
+Repeat the local-only invocation in the same linked worktree to reverify or
+supersede a candidate. The same branch and clean fast-forward ancestry are
+required to prepare an amended candidate there.
 
 ## Publication audit
 

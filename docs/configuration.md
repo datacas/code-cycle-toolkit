@@ -234,6 +234,8 @@ checks, security requirements, publication guarantees or human review.
 candidate from a local-only resolution. The optional SHA records authorization
 for the inspected candidate. Repeating the action without a SHA requires the
 existing matching authorization. See [runtime workflows](workflows.md#runtime-driver-run_cyclepy).
+Repeat `--local-only` with `--from resolve --pr <id>` to reverify or supersede
+a resolution candidate before publication.
 
 `local_change` from `--objective` or the file applies the local-only workspace
 requirements (`--cwd` linked worktree and `--workspace current`) and stops before

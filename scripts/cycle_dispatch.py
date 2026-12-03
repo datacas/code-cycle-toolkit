@@ -6,13 +6,16 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from publication_audit import Breach
+from publication import is_publication_branch
 from issue_snapshot import write_snapshot, snapshot_prompt
 from stage_permissions import GH_CREDENTIAL_STORE
 import issue_review
 import stop_questions
 from cycle_journal import TEXT_LIMIT as JOURNAL_TEXT_LIMIT
 from cycle_journal import events as journal_events
-from prepared_publication import awaiting_upload
+from prepared_publication import (
+    awaiting_upload, latest_preparation, matches_checkout, verified_candidate,
+)
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, StageOutcome, StagePolicy
 
@@ -147,6 +150,7 @@ class StageDispatch:
             escalation_finding_ids: tuple[str, ...] = (),
             publishes: bool = True,
             issue_snapshot=None,
+            reprepare_existing: bool = False,
             ) -> tuple[StageOutcome, Reported, str | None, dict[str, Any]]:
         """Dispatch one stage; also say whether the evidence it was given changed.
 
@@ -326,7 +330,8 @@ class StageDispatch:
                 and isinstance(attempt_id, str) and outcome.result is not None
                 and outcome.result.process_exited and not outcome.result.asynchronous):
             end_head = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
-            if (end_head and end_head != resolve_start_head
+            if (end_head and (end_head != resolve_start_head
+                              or (reprepare_existing and reported.status == "LOCAL_PREPARED"))
                     and stage_start_branch == self.api._git_line(self.cwd, ["branch", "--show-current"], 30)
                     and self.api._clean_worktree(self.cwd)):
                 try:
@@ -806,31 +811,58 @@ class StageDispatch:
             if stopped is not None:
                 return self.api.Reported(), stopped
             instruction += self.retry_directive(role, change_request_id)
-        if (role == "resolve" and change_request_id and self.policy_host == "github"
-                and self.cwd and self.journal.path and self.journal.path.is_file()):
-            try:
-                rows = journal_events(self.journal.path, self.repo_id, task_id=self.task_id)
-                pending = awaiting_upload(rows, change_request_id)
-            except (self.api.sqlite3.Error, ValueError) as error:
-                return self.api.Reported(), self.stop(
-                    f"could not read prepared resolution state: {error}; local work is retained",
-                    "BLOCKED", stop_reason="candidate_state_missing")
-            if pending:
-                return self.api.Reported(), self.stop(
-                    "a local resolution candidate awaits publication; inspect it and use "
-                    "--publish-prepared with its SHA, or reuse its recorded authorization",
-                    "BLOCKED", stop_reason="publication_unverified")
-        if (role in {"resolve", "rereview"} and self.code_host == "github"
+        reprepare_existing = False
+        sync_github = self.code_host == "github" or (role == "resolve" and self.policy_host == "github")
+        if (role in {"resolve", "rereview"} and sync_github
                 and change_request_id is not None and self.cwd is not None):
             try:
                 target_head = self.api.probe_change_request(self.repo_id, change_request_id, self.cwd).head_sha
+                branch = self.api._git_line(self.cwd, ["branch", "--show-current"], 30) or ""
                 unpublished = (self.state.history_store.unpublished_heads(
-                    self.repo_id, change_request_id, self.cwd,
-                    self.api._git_line(self.cwd, ["branch", "--show-current"], 30) or "", target_head or "")
+                    self.repo_id, change_request_id, self.cwd, branch, target_head or "")
                     if self.state.history_store is not None and role == "resolve" else None)
-                if unpublished is None:
-                    synchronized = self.api.synchronize_worktree(change_request_id, self.cwd, target_head=target_head)
-                else:
+                preparation = None
+                preparation_read_failed = False
+                if role == "resolve" and self.journal.path and self.journal.path.is_file():
+                    try:
+                        rows = journal_events(self.journal.path, self.repo_id, task_id=self.task_id)
+                        preparation = latest_preparation(rows, change_request_id)
+                        if (not self.local_only and preparation is not None
+                                and self.state.history_store is not None
+                                and self.base_branch
+                                and is_publication_branch(branch, self.base_branch)
+                                and awaiting_upload(rows, change_request_id)):
+                            (_, _, old, head), _ = verified_candidate(
+                                self.api, self.state.history_store, self.repo_id, self.task_id,
+                                change_request_id, self.cwd, preparation, self.allowed_test_command)
+                            if target_head in {old, head}:
+                                return self.api.Reported(), self.stop(
+                                    "a verified local resolution awaits publication; use "
+                                    "--publish-prepared with its SHA or rerun with --local-only "
+                                    "to prepare it again", "BLOCKED",
+                                    stop_reason="publication_unverified")
+                    except (self.api.sqlite3.Error, OSError, TypeError, ValueError, KeyError):
+                        preparation_read_failed = True
+                if self.local_only and preparation is not None:
+                    candidate = preparation["correlation"]
+                    current = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
+                    if (isinstance(candidate, dict) and current and current != target_head
+                            and (matches_checkout(candidate, self.cwd, branch)
+                                 or (preparation["component"] == "runtime" and branch
+                                     and "workspace" not in candidate and "branch_sha256" not in candidate
+                                     and candidate.get("head_sha") == current))
+                            and unpublished != (target_head, current)):
+                        # The explicit local-only rerun can reverify a candidate
+                        # without past attribution. Sync still checks the clean
+                        # checkout and its ancestry from the fetched PR head.
+                        unpublished = (target_head, current)
+                        reprepare_existing = True
+                if unpublished is not None and (preparation is not None or preparation_read_failed or self.local_only):
+                    instruction += (
+                        " Preserve the local resolution work and run the resolution and "
+                        "required verification for the current candidate before reporting completion."
+                    )
+                elif unpublished is not None:
                     instruction += (
                         " An unpublished resolution commit is already recorded for this "
                         "change request. Do not rerun resolution or recreate its commit. "
@@ -839,6 +871,9 @@ class StageDispatch:
                         "the candidate, branch, tree, or PR ancestry differs, stop and name "
                         "the mismatch without force-pushing or publishing a recovery ref."
                     )
+                if unpublished is None:
+                    synchronized = self.api.synchronize_worktree(change_request_id, self.cwd, target_head=target_head)
+                else:
                     synchronized = self.api.synchronize_worktree(
                         change_request_id, self.cwd, target_head=target_head, unpublished_heads=unpublished)
             except self.api.WorktreeSyncError as error:
@@ -876,7 +911,8 @@ class StageDispatch:
             resolve_target_used_fallback=resolve_target_used_fallback,
             resolve_escalated=resolve_escalated,
             escalation_finding_ids=escalation_finding_ids,
-            publishes=recover)
+            publishes=recover,
+            reprepare_existing=reprepare_existing)
         if audited is not None:
             # Before anything the stage reported is read, whatever it reported:
             # a breach is never a `stage_not_completed` (#261, #364).

@@ -62,6 +62,12 @@ def github_url(url: str, repo: str) -> bool:
     return match is not None and match[1].casefold() == repo.casefold()
 
 
+def is_publication_branch(branch: str, base: str | None) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch)
+                and ".." not in branch and not branch.startswith("refs/")
+                and branch not in {base, "main", "master"})
+
+
 def transport(action: str, repo: str, base: str, *, cwd: str | None = None,
               prepared: tuple[str, str, str, str] | None = None,
               run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> dict[str, Any]:
@@ -95,9 +101,7 @@ def transport(action: str, repo: str, base: str, *, cwd: str | None = None,
                 or (action == "reconcile" and prepared is None)):
             raise ValueError("unsupported publication scope")
         branch = command(["git", "branch", "--show-current"]).stdout.strip()
-        if action != "preflight" and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch)
-                or ".." in branch or branch.startswith("refs/")
-                or branch in {base, "main", "master"}):
+        if action != "preflight" and not is_publication_branch(branch, base):
             raise ValueError("publication requires the current non-base working branch")
         origin = command(["git", "remote", "get-url", "--push", "--all", "origin"]).stdout.splitlines()
         if len(origin) != 1 or not github_url(origin[0], repo):
