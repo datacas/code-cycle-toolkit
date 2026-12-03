@@ -14,6 +14,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,7 @@ import executors as ex  # noqa: E402
 import grants  # noqa: E402
 import cycle  # noqa: E402
 import cycle_dispatch  # noqa: E402
+import prepared_publication  # noqa: E402
 import review_contract as contract  # noqa: E402
 import router  # noqa: E402
 import run_cycle as rc  # noqa: E402
@@ -918,6 +920,9 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         session.api = rc
         session.cwd = str(ROOT)
         session.repo_id = "owner/api"
+        # CycleSession.__init__ always sets local_only; this partial session
+        # must set it too, as the candidate record exists only for a local-only resolve.
+        session.local_only = True
         session.plan_receipt = {"plan_id": "plan-1", "revision": 3, "digest": "d" * 64}
         check = {"id": "configured-test", "command": "python3 -m unittest discover -s tests"}
         session.state = type("State", (), {
@@ -959,6 +964,13 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         self.assertIn("git version", environment["tool_versions"]["git"])
         self.assertEqual([check], candidate["checks"])
         self.assertEqual([{"id": "configured-test", "result": "pass"}], candidate["results"])
+
+        # A LOCAL_PREPARED report outside a local-only resolve is not a
+        # candidate: the journal must not record one.
+        session.local_only = False
+        session.journal = Journal()
+        session.journal_result("resolve", outcome, reported, "attempt-2")
+        self.assertNotIn("local_candidate", session.journal.entries[0][1]["correlation"])
 
     def test_null_tests_payload_preserves_previous_outcome(self):
         payload = {"status": "IMPLEMENTED", "tests": None}
@@ -1318,14 +1330,16 @@ class PublicationCompletionTests(RunCycleTestCase):
 
     def _local_prepared_resolver(
         self, checkout: Path, *, reported_tree: str | None = None,
-        process_exited: bool = True, include_check: bool = True,
+        process_exited: bool = True, include_check: bool = True, check_passes: bool = True,
+        reuse_head: bool = False,
     ) -> Talker:
         fixture = WorktreeSynchronizationTests()
 
         class PreparingTalker(Talker):
             def dispatch(self, target, task, **kw):
-                (checkout / "file.txt").write_text("prepared fix\n", encoding="utf-8")
-                fixture.git(checkout, "commit", "-am", "prepare local candidate")
+                if not reuse_head:
+                    (checkout / "file.txt").write_text("prepared fix\n", encoding="utf-8")
+                    fixture.git(checkout, "commit", "-am", "prepare local candidate")
                 head = fixture.git(checkout, "rev-parse", "HEAD")
                 tree = fixture.git(checkout, "rev-parse", "HEAD^{tree}")
                 prefix = "Runtime execution plan (data): "
@@ -1341,8 +1355,9 @@ class PublicationCompletionTests(RunCycleTestCase):
                         "context": "project", "required": True,
                         "criteria": ["AC-1"], "level": "test",
                         "provenance": "project", "reason": "configured test command",
-                        "head_sha": head, "result": "pass",
-                        "evidence": [{"command": command, "exit_code": 0, "executed": 1}],
+                        "head_sha": head, "result": "pass" if check_passes else "fail",
+                        "evidence": [{"command": command, "exit_code": 0 if check_passes else 1,
+                                      "executed": 1}],
                     }]
                 self.body = block(
                     "LOCAL_PREPARED",
@@ -1352,7 +1367,7 @@ class PublicationCompletionTests(RunCycleTestCase):
                     revision=plan.get("revision"),
                     digest=plan.get("digest"),
                     unresolved_findings=[],
-                    tests={"version": 2, "conclusion": "verified",
+                    tests={"version": 2, "conclusion": "verified" if check_passes else "failed",
                            "boundary": "required", "checks": checks},
                 )
                 result = super().dispatch(target, task, **kw)
@@ -1364,6 +1379,8 @@ class PublicationCompletionTests(RunCycleTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = WorktreeSynchronizationTests()
             checkout = fixture.linked_worktree(Path(temporary))
+            branch = "feat/task-management"
+            fixture.git(checkout, "branch", "-m", branch)
             old = fixture.git(checkout, "rev-parse", "HEAD")
             self._seed_local_prepared_plan(old)
             resolver = self._local_prepared_resolver(checkout)
@@ -1387,8 +1404,129 @@ class PublicationCompletionTests(RunCycleTestCase):
             self.assertEqual(1, probe.call_count)
             history = rc.CycleHistoryStore(self.store.path)
             self.assertEqual((old, head), history.unpublished_heads(
-                "owner/api", "7", str(checkout), "local-resolve", old))
+                "owner/api", "7", str(checkout), branch, old))
             self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+
+            next_resolver = Talker("codex", block("RESOLVED"))
+            with mock.patch.object(rc, "probe_change_request", return_value=mock.Mock(head_sha=old)):
+                blocked = self.run_cycle(next_resolver, Talker("claude", APPROVED),
+                                         cwd=str(checkout), start_from="resolve", change_request_id="7",
+                                         code_host="github", base_branch="main",
+                                         allowed_test_command="python3 -m unittest discover -s tests")
+            self.assertEqual("publication_unverified", blocked.stop_reason, blocked.explain())
+            self.assertFalse(next_resolver.dispatched)
+
+            uploaded = mock.Mock(return_value={
+                "status": "published", "repo": "owner/api", "branch": branch,
+                "head_sha": head, "remote_head_sha": head})
+            interrupted = mock.Mock(side_effect=KeyboardInterrupt)
+            base = "feat/risk-management"
+            settings = (rc, self.store.path, "owner/api", "API-7", "7", str(checkout), base)
+            configured = "python3 -m unittest discover -s tests"
+            journal_rows = prepared_publication.cycle_journal.events(
+                self.store.path, "owner/api", task_id="API-7")
+            prepared = prepared_publication.latest_preparation(journal_rows, "7")
+            self.assertEqual(prepared_publication.PREPARED, (prepared or {}).get("component"),
+                             [(r["component"], r["status"], r["change_request_id"])
+                              for r in journal_rows])
+            self.assertEqual(prepared_publication.ref_key(branch), prepared["correlation"]["branch_sha256"])
+            environment = next(row["correlation"] for row in journal_rows
+                               if row["kind"] == "stage_result" and row["status"] == "LOCAL_PREPARED")
+            self.assertEqual("codex", environment["executor"])
+            self.assertEqual(sys.platform, environment["platform_system"])
+            self.assertEqual(sys.version.split()[0], environment["python_version"])
+            with self.assertRaisesRegex(rc.HistoryError, "authorize publication"):
+                prepared_publication.publish(*settings, "", configured, upload=uploaded)
+            uploaded.assert_not_called()
+            with self.assertRaises(KeyboardInterrupt):
+                prepared_publication.publish(*settings, head, configured, upload=interrupted)
+            interrupted.assert_called_once_with(str(checkout), "owner/api", base,
+                                                (branch, "7", old, head), reconcile_only=False)
+            fixture.git(checkout, "branch", "-m", "feat/task-maintenance")
+            with self.assertRaisesRegex(rc.HistoryError, "does not match the clean worktree"):
+                prepared_publication.publish(*settings, "", configured, upload=uploaded)
+            fixture.git(checkout, "branch", "-m", branch)
+            changed_base = (*settings[:-1], "main")
+            with self.assertRaisesRegex(rc.HistoryError, "authorize publication"):
+                prepared_publication.publish(*changed_base, "", configured, upload=uploaded)
+            for _ in range(2):
+                result = prepared_publication.publish(*settings, "", configured, upload=uploaded)
+                self.assertEqual(head, result["remote_head_sha"])
+            self.assertEqual([False, True],
+                             [call.kwargs["reconcile_only"] for call in uploaded.call_args_list])
+            rows = prepared_publication.cycle_journal.events(
+                self.store.path, "owner/api", task_id="API-7")
+            self.assertEqual(1, sum(row["component"] == prepared_publication.UPLOAD
+                                    and row["status"] == "authorized" for row in rows))
+            self.assertFalse(prepared_publication.awaiting_upload(rows, "7"))
+            self.assertEqual(head, fixture.git(checkout, "rev-parse", "HEAD"))
+
+            (checkout / "file.txt").write_text("changed after verification\n", encoding="utf-8")
+            with self.assertRaisesRegex(rc.HistoryError, "does not match the clean worktree"):
+                prepared_publication.publish(*settings, "", configured, upload=uploaded)
+            fixture.git(checkout, "restore", "file.txt")
+            with self.assertRaisesRegex(rc.HistoryError, "current configured test differs"):
+                prepared_publication.publish(*settings, "", "python3 -m unittest", upload=uploaded)
+            with contextlib.closing(sqlite3.connect(self.store.path)) as conn:
+                conn.execute("UPDATE cycle_execution_plans SET payload = '[]' WHERE digest = ?",
+                             (prepared["correlation"]["digest"],))
+                conn.commit()
+            with self.assertRaisesRegex(rc.HistoryError, "corrupt execution plan"):
+                prepared_publication.publish(*settings, "", configured, upload=uploaded)
+            with contextlib.closing(sqlite3.connect(self.store.path)) as conn:
+                conn.execute("UPDATE journal_events SET correlation = 'null' WHERE event_id = ?",
+                             (prepared["event_id"],))
+                conn.commit()
+            with self.assertRaisesRegex(rc.HistoryError, "candidate journal record is missing or corrupt"):
+                prepared_publication.publish(*settings, "", configured, upload=uploaded)
+            self.assertEqual(2, uploaded.call_count)
+            self.assertEqual(head, fixture.git(checkout, "rev-parse", "HEAD"))
+
+    def test_local_preparation_can_retry_failed_verification_and_supersede_an_amended_head(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = WorktreeSynchronizationTests()
+            checkout = fixture.linked_worktree(Path(temporary))
+            old = fixture.git(checkout, "rev-parse", "HEAD")
+            self._seed_local_prepared_plan(old)
+            configured = "python3 -m unittest discover -s tests"
+            options = dict(cwd=str(checkout), start_from="resolve", change_request_id="7",
+                           code_host="github", local_only=True, allowed_test_command=configured)
+            settings = (rc, self.store.path, "owner/api", "API-7", "7", str(checkout), "main")
+            uploaded = mock.Mock()
+            with mock.patch.object(rc, "probe_change_request", return_value=mock.Mock(head_sha=old)):
+                first = self._local_prepared_resolver(checkout, check_passes=False)
+                failed = self.run_cycle(first, Talker("claude", APPROVED), **options)
+                self.assertIn("a required verification check failed", failed.explain())
+                original = fixture.git(checkout, "rev-parse", "HEAD")
+                with self.assertRaisesRegex(rc.HistoryError, "no durable verified preparation"):
+                    prepared_publication.publish(*settings, original, configured, upload=uploaded)
+
+                retry = self._local_prepared_resolver(checkout, reuse_head=True)
+                prepared = self.run_cycle(retry, Talker("claude", APPROVED), **options)
+                self.assertEqual("LOCAL_PREPARED", prepared.status, prepared.explain())
+                self.assertIn("required verification for the current candidate", retry.dispatched[0])
+                with self.assertRaises(KeyboardInterrupt):
+                    prepared_publication.publish(*settings, original, configured,
+                                                 upload=mock.Mock(side_effect=KeyboardInterrupt))
+
+                fixture.git(checkout, "commit", "--amend", "-m", "amended local candidate")
+                amended = fixture.git(checkout, "rev-parse", "HEAD")
+                with self.assertRaisesRegex(rc.HistoryError, "does not match the clean worktree"):
+                    prepared_publication.publish(*settings, "", configured, upload=uploaded)
+                retry = self._local_prepared_resolver(checkout, reuse_head=True)
+                prepared = self.run_cycle(retry, Talker("claude", APPROVED), **options)
+                self.assertEqual("LOCAL_PREPARED", prepared.status, prepared.explain())
+                self.assertEqual(amended, fixture.git(checkout, "rev-parse", "HEAD"))
+                with self.assertRaisesRegex(rc.HistoryError, "authorize publication"):
+                    prepared_publication.publish(*settings, "", configured, upload=uploaded)
+                uploaded.assert_not_called()
+                uploaded.return_value = {"status": "published", "repo": "owner/api",
+                                         "branch": "local-resolve", "head_sha": amended,
+                                         "remote_head_sha": amended}
+                prepared_publication.publish(*settings, amended, configured, upload=uploaded)
+                uploaded.assert_called_once_with(str(checkout), "owner/api", "main",
+                                                 ("local-resolve", "7", old, amended), reconcile_only=False)
 
 
     def test_local_prepared_candidate_without_frozen_plan_is_retained_and_blocked(self) -> None:
@@ -1466,6 +1604,20 @@ class PublicationCompletionTests(RunCycleTestCase):
             self.assertIsNone(history.unpublished_heads(
                 "owner/api", "7", str(checkout), "local-resolve", old))
             self.assertEqual([], history.pending_publications("owner/api", "7", "resolve"))
+
+            retry = self._local_prepared_resolver(checkout, reuse_head=True)
+            with mock.patch.object(
+                rc, "probe_change_request", return_value=mock.Mock(head_sha=old)
+            ):
+                recovered = self.run_cycle(
+                    retry, Talker("claude", APPROVED), cwd=str(checkout),
+                    start_from="resolve", change_request_id="7", local_only=True,
+                    code_host="github", allowed_test_command="python3 -m unittest discover -s tests",
+                )
+            self.assertEqual("LOCAL_PREPARED", recovered.status, recovered.explain())
+            self.assertEqual(head, fixture.git(checkout, "rev-parse", "HEAD"))
+            self.assertEqual((old, head), history.unpublished_heads(
+                "owner/api", "7", str(checkout), "local-resolve", old))
 
 
     def test_local_prepared_candidate_reconciliation_failure_is_retained_and_blocked(self) -> None:

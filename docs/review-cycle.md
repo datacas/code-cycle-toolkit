@@ -158,11 +158,32 @@ checks the SHA and tree against the clean named worktree, requires the
 `plan_id`, `revision`, and `digest` to match the receipt given to the resolver,
 and runs the required verification barrier before returning that status. A
 missing or mismatched plan receipt blocks while retaining the candidate for
-inspection. Inspect the candidate before publishing it. `LOCAL_PREPARED`
-records local work only; it is not `RESOLVED` and does not satisfy review,
-provider CI, or merge requirements. Resume with `--from resolve` without
-`--local-only`; the runtime reuses the recorded candidate and instructs the
-stage to retry only publication, not resolution.
+inspection. `LOCAL_PREPARED` records local work only. Review, provider CI
+and manual merge still apply.
+
+Inspect the candidate and run `--from resolve --pr <id> --publish-prepared <SHA>`
+with the same repository, work item and explicit linked worktree. This
+authorizes one branch upload at the inspected SHA. Retry with
+`--publish-prepared` alone to reuse that authorization. The runtime checks the
+recorded plan, candidate commit and tree, then uploads in the native sandbox
+without dispatching resolution or posting a comment. If either the branch or
+PR head cannot be reconciled, the command keeps the candidate and names the
+condition. Once both show the candidate SHA, a repeat sends no push.
+
+To revise or reverify a candidate, repeat `--from resolve --pr <id> --local-only`
+in its linked worktree. The rerun retains the current local commit and runs
+the required checks. If an earlier run stopped before recording attribution,
+or the commit was amended, the worktree must be clean, the branch must match
+the recorded preparation, and the current PR head must be its ancestor.
+Older preparation reports without checkout scope can be retried at their
+exact reported commit.
+A new prepared result supersedes the earlier candidate and needs
+its own publication authorization. A plain resolve redirects to prepared
+publication only while a matching verified candidate awaits upload.
+
+Continue with `--from rereview --pr <id>` after publication. The selected CI
+policy still governs that run, and the published candidate needs the normal
+rereview and any required security checks before manual merge.
 
 ## CI policy
 

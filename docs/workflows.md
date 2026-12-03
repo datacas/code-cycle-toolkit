@@ -282,7 +282,8 @@ From a toolkit checkout: `python3 scripts/run_cycle.py …`
 | `--ci-timeout` | `ci.timeout`, else `900` seconds | How long the `parallel` CI gate waits for one SHA |
 | `--cwd` | current directory | Where the executor runs and `.code-cycle.yml` is read |
 | `code_cycle.worktree_dir` | `.worktree` | Repository-relative base for persistent worker worktrees; review clones remain temporary and outside it |
-| `--local-only` | off | No publishing; use for an implementation rehearsal or `--from resolve --pr <id>` local preparation. Requires `--workspace current` and a linked worktree in `--cwd` |
+| `--local-only` | off | No publishing. Use for an implementation rehearsal or with `--from resolve --pr <id>` to prepare, reverify or supersede a resolution candidate. Requires `--workspace current` and a linked worktree in `--cwd` |
+| `--publish-prepared [SHA]` | off | Upload the verified resolution for `--from resolve --pr <id>` without an agent dispatch. Use the same `--cwd` and `--workspace current`. Supply the inspected SHA to authorize upload, or omit it to reuse authorization. After publication resume at `--from rereview` with the same PR |
 | `--timeout` | adapter default (21600 s / 6 h) | Maximum time for one dispatch. `--detach` only avoids the launching host's task limit; it does not change this per-dispatch timeout. |
 | `--detach` | off | Start the cycle in its own session and return at once, printing its process ID, a log path, and a `cycle_status.py --line --cursor-file <path>` command. Use it whenever an agent or another host that limits a task's time launches the cycle |
 | `--verbose` | off | Print stage starts, changed progress, and stage results as they happen; the final report is always printed |

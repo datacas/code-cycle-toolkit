@@ -8,6 +8,7 @@ else:
     from cycle_plan import hotfix_problem
 from dataclasses import dataclass, field
 from enum import Enum
+from prepared_publication import PREPARED, ref_key, workspace_key
 
 
 class ControlState(str, Enum):
@@ -413,7 +414,7 @@ class StageLoop:
                         stop_reason="stage_not_completed")
                 # Local resolution is a prepared candidate, not a remotely
                 # applied RESOLVED result or a merge-readiness decision.
-                barrier = self.verification_barrier()
+                barrier = self.verification_barrier((resolved.payload or {}).get("head_sha"))
                 if barrier is not None:
                     return barrier
                 head = (resolved.payload or {}).get("head_sha")
@@ -461,6 +462,21 @@ class StageLoop:
                         "local candidate has no matching durable unpublished-head record; "
                         "keep the work and inspect its state before publication", "BLOCKED",
                         reported=resolved, stop_reason="candidate_state_missing")
+                receipt = self.plan_receipt or {}
+                verification = self.state.verification_plan
+                if (verification is None or self.plan_head != head
+                        or any(verification.current(check.id, head) != "pass"
+                               for check in verification.checks if check.required)
+                        or self.plan_conclusion not in {"verified", "verified_with_reservations"}
+                        or not all(receipt.get(key) for key in ("plan_id", "revision", "digest"))
+                        or not self.journal.record(
+                            "stage_result", role="resolve", component=PREPARED, status="verified",
+                            correlation={"head_sha": head, "tree_sha": tree, "old_head": remote_head,
+                                         "branch_sha256": ref_key(branch), "workspace": workspace_key(self.cwd),
+                                         **receipt})):
+                    return self.stop(
+                        "the verified candidate could not be recorded for upload; the work is retained",
+                        "BLOCKED", reported=resolved, stop_reason="candidate_state_missing")
                 return self.stop(
                     f"local resolution prepared at {head}; inspect the candidate before publication",
                     "LOCAL_PREPARED", reported=resolved, stop_reason="local_prepared")

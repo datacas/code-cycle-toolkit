@@ -392,6 +392,25 @@ class CycleHistoryStore:
                  receipt.get("digest"), receipt.get("head_sha"))).fetchone()
         return row is not None
 
+    def prepared_plan(self, repo_id: str, task_id: str, request: str,
+                      plan_id: str, revision: int) -> dict[str, Any]:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT * FROM cycle_execution_plans WHERE repo_id=? AND task_id=? "
+                "AND change_request_id=? AND plan_id=? AND revision=?",
+                (repo_id, task_id, request, plan_id, revision)).fetchone()
+        if row is None:
+            raise HistoryError("the prepared candidate's verification plan is missing")
+        record = dict(row)
+        try:
+            payload = json.loads(record["payload"])
+        except (TypeError, ValueError) as error:
+            raise HistoryError("the prepared candidate has a corrupt execution plan") from error
+        if not isinstance(payload, dict):
+            raise HistoryError("the prepared candidate has a corrupt execution plan")
+        record["payload"] = payload
+        return record
+
     # -- writer lock -------------------------------------------------------
 
     def acquire(self, repo_id: str, change_request_id: str) -> str:

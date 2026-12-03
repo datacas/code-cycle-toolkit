@@ -1,7 +1,12 @@
 """CLI parsing and application wiring."""
 from __future__ import annotations
 import argparse
+import sqlite3
+import subprocess
 from typing import Any
+
+import prepared_publication
+from cycle_history import HistoryError
 
 def auto_resume_of(api: Any, args: argparse.Namespace, config: dict, repo: str,
                    *, read_pull=None):
@@ -112,6 +117,10 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                         help=("run only in the explicit --cwd linked worktree "
                               "with --workspace current; either rehearse implementation "
                               "or prepare a resolution locally without publishing"))
+    parser.add_argument("--publish-prepared", nargs="?", const="", metavar="SHA",
+                        help=("upload the verified local resolution for --from resolve --pr "
+                              "from its linked worktree; give the inspected SHA to authorize "
+                              "the first upload, omit it to reuse recorded authorization"))
     parser.add_argument("--timeout", type=int, default=None,
                         help="seconds one dispatch may take")
     parser.add_argument("--detach", action="store_true",
@@ -175,6 +184,29 @@ def main(api: Any, argv: list[str] | None = None) -> int:
     try:
         api.validate_start(args.start_from, args.change_request, local_only=args.local_only,
                        continue_work=args.continue_work)
+        if args.publish_prepared is not None:
+            if (args.start_from != "resolve" or args.workspace != "current" or not args.cwd
+                    or args.local_only or args.detach or args.dry_run or orca_context
+                    or args.repair_approval or args.verification_answer):
+                parser.error("--publish-prepared requires --from resolve --pr, --cwd and "
+                             "--workspace current in a standalone upload invocation")
+            api.validate_local_only_cwd(args.cwd)
+            config = api.resolve_config(args, report=print)
+            repo = args.repo or (config.get("code_cycle") or {}).get("repository", {}).get("selector")
+            request = api._pull_number(args.change_request)
+            base = api.base_branch_of(config, args.cwd)
+            if not repo or not request or not base or api.code_host_of(config, args.cwd) != "github":
+                parser.error("--publish-prepared requires a GitHub repository, pull request and known base branch")
+            database = api.Path(args.database) if args.database else api.default_database_path()
+            try:
+                evidence = prepared_publication.publish(
+                    api, database, repo, args.task, request, args.cwd, base,
+                    args.publish_prepared, api.allowed_test_command(config))
+            except (HistoryError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+                parser.error(f"prepared publication stopped: {error}. The local candidate is retained.")
+            print(f"Published {evidence['head_sha']} to {repo}#{request}. "
+                  f"Continue with --from rereview --pr {request} for review and provider CI.")
+            return 0
         if args.dry_run:
             planned = api.dry_run(args)
             print(api.json.dumps(planned.to_dict(), indent=2) if args.json

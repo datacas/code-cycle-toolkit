@@ -120,7 +120,16 @@ transport recovery are not verified by this GitHub native path.
 uses the existing linked worktree, grants the resolve role no publication
 permissions, and suppresses remote triage and progress comment writes. It records a
 local `LOCAL_PREPARED` result after required checks and candidate SHA/tree
-validation. It does not publish or imply remote completion.
+validation. It does not publish or imply remote completion. The standalone
+`--publish-prepared` command records consent scoped to the repository, PR,
+branch, candidate SHA and push operation. The native sandbox runs the fixed
+upload helper with an explicit fast-forward refspec. It reconciles the branch
+and PR head before retrying and after the write. Git's pre-push check verifies
+the expected advertised old ref and preserves the checkout's existing hook.
+Prepared publication sends no remote comment.
+Repeat the local-only invocation in the same linked worktree to reverify or
+supersede a candidate. The same branch and clean fast-forward ancestry are
+required to prepare an amended candidate there.
 
 ## Publication audit
 

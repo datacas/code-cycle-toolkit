@@ -466,13 +466,18 @@ checkout is dirty. Failure to read that head blocks the stage with
 move is needed, and a non-fast-forward uses `worktree_diverged`.
 
 A local-only `resolve` that reaches `LOCAL_PREPARED` records a
-`correlation.local_candidate` in its runtime `stage_result`. It binds the
-candidate's full commit and tree SHAs to the execution plan's `plan_id`,
-`revision`, and `digest`, and retains the frozen verification checks and their
-reported results. Its environment records the selected executor and profile,
-the runtime platform and architecture, and the Python and Git versions. This
-is durable local evidence for inspection and retry; it is not provider CI or a
-claim that the change request has received the candidate.
+bounded `correlation.local_candidate` summary in its runtime `stage_result`,
+alongside individual executor, profile, platform, architecture, Python and
+Git fields and the checkout scope for a local retry. A verified
+`prepared_resolution` event binds the full commit and
+tree SHAs to the persisted post-check plan's `plan_id`, `revision` and
+`digest`. That revision retains the frozen check identities and results.
+Prepared upload records authorization and the observed transport outcome in
+`prepared_resolution_upload` events. These records bind the branch and consent
+base using SHA-256 digests of the exact Git names, so free-text redaction
+cannot change publication matching. A later local candidate report prevents
+reuse of the earlier preparation until a new verified event is written.
+Provider CI is tracked separately.
 
 That boundary is enforced rather than asserted, by one typed table covering
 **every** field — columns included. `FIELD_SPECS` is the only gate, and there

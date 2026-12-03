@@ -29,9 +29,19 @@ class StatsTests(unittest.TestCase):
         self.database = self.directory / "telemetry.sqlite"
         self.store = tm.Telemetry(self.database)
 
-    @staticmethod
-    def as_of() -> datetime:
-        return datetime.now(timezone.utc) + timedelta(seconds=1)
+    def as_of(self) -> datetime:
+        # The wall clock is not monotonic: a host time sync (seen on WSL) can
+        # step it backwards between recording rows and reading them, which put
+        # earlier rows "in the future" and outside the report period. Anchor
+        # the period end after the latest row actually recorded.
+        latest = datetime.now(timezone.utc)
+        if self.database.exists():
+            with closing(sqlite3.connect(self.database)) as connection:
+                stamps = [value for (value,) in connection.execute(
+                    "SELECT recorded_at FROM stages") if value]
+            for stamp in stamps:
+                latest = max(latest, datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+        return latest + timedelta(seconds=1)
 
     def add_task(self, task: str, status: str, *, repo: str = "owner/repo") -> None:
         self.store.record_stage(repo, task, "implement", profile="cheap_coder",
