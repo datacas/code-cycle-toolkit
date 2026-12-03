@@ -920,6 +920,9 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         session.api = rc
         session.cwd = str(ROOT)
         session.repo_id = "owner/api"
+        # CycleSession.__init__ always sets local_only; this partial session
+        # must set it too, as the candidate record exists only for a local-only resolve.
+        session.local_only = True
         session.plan_receipt = {"plan_id": "plan-1", "revision": 3, "digest": "d" * 64}
         check = {"id": "configured-test", "command": "python3 -m unittest discover -s tests"}
         session.state = type("State", (), {
@@ -961,6 +964,13 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         self.assertIn("git version", environment["tool_versions"]["git"])
         self.assertEqual([check], candidate["checks"])
         self.assertEqual([{"id": "configured-test", "result": "pass"}], candidate["results"])
+
+        # A LOCAL_PREPARED report outside a local-only resolve is not a
+        # candidate: the journal must not record one.
+        session.local_only = False
+        session.journal = Journal()
+        session.journal_result("resolve", outcome, reported, "attempt-2")
+        self.assertNotIn("local_candidate", session.journal.entries[0][1]["correlation"])
 
     def test_null_tests_payload_preserves_previous_outcome(self):
         payload = {"status": "IMPLEMENTED", "tests": None}
