@@ -35,7 +35,7 @@ else:
 
 def stop_cause_entries(primary: str, independent: list[str]) -> list[str]:
     """Keep stop causes as unique text entries in a stable order."""
-    return list(dict.fromkeys([*primary.splitlines(), *sorted(independent)]))
+    return sorted(set([*primary.splitlines(), *independent]))
 
 
 class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, StageLoop):
@@ -366,7 +366,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             **({"config_sha256": outcome["config_sha256"]}
                if isinstance(outcome.get("config_sha256"), str) else {})}
 
-    def declined_summary(self) -> str:
+    def declined_summary(self) -> list[str]:
         """The declined configured checks and how to authorize them and resume."""
         parts = []
         for item in self.state.declined_checks.values():
@@ -377,7 +377,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                    if grant else "authorize it and resume")
             parts.append(f"configured check {item['check']} remains unverified "
                          f"({item['cause']}); {how}")
-        return "; ".join(parts)
+        return parts
 
     def record_reconciliation(self, role: str, reported: Reported, outcome) -> None:
         """Record what became of a stage that reported `BLOCKED` after refusals (#364).
@@ -442,13 +442,11 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                 stop_reason = ("approved" if self.execution_plan.objective == "verified_change"
                                else "local_only")
                 because = f"objective {self.execution_plan.objective} completed before merge readiness"
-        if self.state.declined_checks:
-            # Any final result names the pending check and how to resume (#398).
-            because += "; " + self.declined_summary()
+        # Any final result names each pending check and how to resume (#398).
+        extra_causes = self.declined_summary()
         self.save_plan("stopped", stop_reason=stop_reason)
         self.control.move("stop")
         refusals = self.journal.refusals(stage_seq=self.recorder.stage_seq)
-        extra_causes = []
         if self.report.stages and self.report.stage_details:
             # The exact command a permission stopped, in the stop line, so a
             # person can authorize it once and resume (#142).

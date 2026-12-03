@@ -666,9 +666,9 @@ class StopCauseTests(unittest.TestCase):
         )
 
         self.assertEqual([
-            "rejected receipt: invalid revision",
             "refused by claude_permission: command B",
             "refused by hook_bash: command A",
+            "rejected receipt: invalid revision",
         ], entries)
 
 
@@ -979,7 +979,8 @@ class ResumeTests(ParallelTestCase):
         session.parallel = True
         session.report = rc.CycleReport(repo_id="owner/api", task_id="API-7")
         session.recorder.review_reused = False
-        session.start_from = "implement"
+        session.start_from = "rereview"
+        session.automatic_resume = True
         session.stop.return_value = ("stopped", "diagnostic")
         with mock.patch.object(cycle_review_gate, "journal_events",
                                return_value=self.journal_attempt()):
@@ -989,6 +990,8 @@ class ResumeTests(ParallelTestCase):
         self.assertEqual(("stopped", "diagnostic"), stopped)
         reason = session.stop.call_args.args[0]
         self.assertIn("rejected receipt", reason)
+        self.assertIn("comment_id=101", reason)
+        self.assertIn("https://github.com/owner/api/pull/4#issuecomment-101", reason)
         self.assertIn("attempt_id=attempt-earlier", reason)
 
     def test_explicit_review_resume_supersedes_a_rejected_journaled_receipt(self) -> None:
@@ -1001,6 +1004,20 @@ class ResumeTests(ParallelTestCase):
 
         self.assertEqual(rc.APPROVED_END, report.status)
         self.assertEqual(1, len(self.dispatched("review")))
+
+    def test_newer_clean_review_supersedes_an_older_rejected_receipt(self) -> None:
+        self.stages()
+        self.rejected_history(attempt="attempt-earlier")
+        self.github.publish(published("review", AWAITING, HEAD, "attempt-later", 2))
+        self.github.set_checks(HEAD, PASSED)
+        with mock.patch.object(cycle_review_gate, "journal_events",
+                               return_value=self.journal_attempt("attempt-later")):
+            report = self.resume(automatic_resume=True)
+
+        self.assertEqual(rc.APPROVED_END, report.status)
+        self.assertEqual([], self.dispatched("rereview"), report.explain())
+        self.assertTrue(self.closing()["review_reused"])
+        self.assertIn("warning: rejected receipt", "\n".join(text for _, text in report.notes))
 
     def test_automatic_resume_after_comment_only_resolution_runs_rereview(self) -> None:
         self.stages()

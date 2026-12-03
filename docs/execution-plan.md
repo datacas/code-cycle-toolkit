@@ -232,10 +232,16 @@ warning and the current head is reviewed again. Stop causes remain separate
 entries so a receipt problem and a command refusal can be diagnosed
 independently.
 
+On automatic resume, a rejected receipt from the journaled attempt still stops
+even when the resume point is `review` or `rereview`. A later clean review
+receipt for the same head supersedes an older rejected receipt: the old
+rejection remains a warning, while the clean receipt may be reused. This keeps
+an old malformed comment from forcing another review on every later resume.
+
 To recover from a matching rejected receipt, explicitly request a fresh review
-with `--from review` or `--from rereview`. The new dispatch receives a new
-attempt ID and replaces the old gate; it does not accept or repair the rejected
-receipt. No journal or result schema change is needed.
+with `--from review` or `--from rereview`. An explicit request dispatches a new
+attempt without accepting or repairing the rejected receipt; the new attempt
+supersedes the old gate. No journal or result schema change is needed.
 
 The existing verification-only resume path dispatches `cc-verify` in an isolated
 clone of the current HEAD. It selects only pending required checks, groups them

@@ -1,5 +1,7 @@
 """Review reuse and CI/manual completion gates."""
 from __future__ import annotations
+import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, ci_gate
@@ -301,6 +303,25 @@ class ReviewGate:
         if rejected:
             diagnostics = []
             gated = []
+            last_rejected_index = max(comments.index(comment) for comment, _ in rejected)
+            clean_receipt_after_rejection = False
+            for index, comment in enumerate(comments):
+                if index <= last_rejected_index:
+                    continue
+                author = (comment.author.strip().casefold()
+                          if isinstance(comment.author, str) else None)
+                if author not in trusted:
+                    continue
+                found, _ = self.api.read_stage_evidence(comment.body)
+                if any(receipt["repo"] == self.repo_id
+                       and receipt["change_request_id"] == number
+                       and receipt["stage"] in {"review", "rereview"}
+                       and receipt["head_sha"] == pull.head_sha
+                       and receipt["status"] in self.api.CLEAN_REVIEW_STATUSES
+                       and self.api.receipt_provenance(receipt) == self.api.RUNTIME_PROVENANCE
+                       for receipt in found):
+                    clean_receipt_after_rejection = True
+                    break
             for comment, problem in rejected:
                 diagnostic = ReviewGate.rejected_receipt_diagnostic(self, comment, problem)
                 if problem.attempt_id is not None and problem.attempt_id in gated_attempts:
@@ -311,18 +332,29 @@ class ReviewGate:
                 line = "warning: " + diagnostic
                 if all(text != line for _, text in self.report.notes):
                     self.report.note(line)
-            if gated and self.start_from not in {"review", "rereview"}:
+            if gated and (self.automatic_resume
+                          or self.start_from not in {"review", "rereview"}):
                 return None, self.stop(
                     "\n".join(sorted(set(gated))), self.api.UNRESOLVED_END,
                     stop_reason="no_progress")
             # A rejected receipt never supplies evidence for reuse. `--from
             # review|rereview` is the explicit recovery path and dispatches a
             # fresh attempt, which supersedes the journaled gate.
-            if diagnostics or gated:
+            if (diagnostics or gated) and not clean_receipt_after_rejection:
                 return None, None
+        receipt_comments = []
+        for comment in comments:
+            body = comment.body
+            _, malformed = self.api.read_stage_evidence(body)
+            for problem in malformed:
+                marker = re.compile(
+                    r"<!--\s*code-cycle-stage\s+" + re.escape(problem.raw) + r"\s*-->"
+                )
+                body = marker.sub("", body)
+            receipt_comments.append(replace(comment, body=body))
         try:
             receipts = [receipt for receipt in self.api.trusted_receipts(
-                            comments, trusted_authors=self.trusted_authors)
+                            receipt_comments, trusted_authors=self.trusted_authors)
                         if receipt["repo"] == self.repo_id
                         and receipt["change_request_id"] == number]
             published = self.api.recover_comment_history(comments, trusted_authors=self.trusted_authors)
