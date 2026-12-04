@@ -25,7 +25,10 @@ A required check that exceeds its time limit, is denied, or cannot run remains
 `unverified` (`not_verified` as the verification conclusion). Its command, cause,
 limit and available evidence are retained; neither acceptance nor green CI is a
 local pass. A review, rereview or pending-verification stage that exceeds its
-time limit records cause `time_limit` and `limit_seconds` for each required
+time limit records cause `time_limit`, `limit_seconds` (the stage's limit) and
+`check_timeout_seconds` (the check's own command timeout, 600 s unless
+`allowed_commands.timeout_seconds` or `check_timeouts` set another, see
+[Configuration](configuration.md#verification-timeouts)) for each required
 check it left unverified on the HEAD it was checking.
 
 The runtime stops with `HUMAN_INTERVENTION` and asks one check at a time: accept

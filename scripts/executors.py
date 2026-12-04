@@ -3315,8 +3315,8 @@ class ClaudeAdapter(NativeAdapter):
                        else " ".join(shlex.quote(part) for part in parts))
             settings = sp.hook_settings(command, bash_only=not runtime_policy.active)
             settings.setdefault("env", {}).update({
-                "BASH_DEFAULT_TIMEOUT_MS": str(sp.CLAUDE_VERIFICATION_TIMEOUT_MS),
-                "BASH_MAX_TIMEOUT_MS": str(sp.CLAUDE_VERIFICATION_TIMEOUT_MS),
+                "BASH_DEFAULT_TIMEOUT_MS": str(runtime_policy.bash_timeout_ms),
+                "BASH_MAX_TIMEOUT_MS": str(runtime_policy.bash_timeout_ms),
             })
             if runtime_policy.uses_bash_sandbox:
                 writable = [cwd, scratch]

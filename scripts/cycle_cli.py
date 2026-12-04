@@ -237,6 +237,9 @@ def main(api: Any, argv: list[str] | None = None) -> int:
             )
         ci_policy = api.ci_policy_of(config, args.ci_policy)
         ci_timeout = api.ci_timeout_of(config, args.ci_timeout)
+        # Refused here, where a person is reading, when the checks cannot fit
+        # the stage deadline of this run (#377).
+        verification_timeout, check_timeouts = api.verification_timeouts_of(config, args.timeout)
         api.check_ci_policy(ci_policy, (config.get("code_cycle") or {}).get("code_host"))
         if args.start_from in api.RESUMES:
             host = (config.get("code_cycle") or {}).get("code_host")
@@ -352,6 +355,8 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                 resolve_effort=((config.get("code_cycle") or {}).get("resolve") or {}).get("effort"),
                 allowed_test_command=api.allowed_test_command(config),
                 allowed_verify_commands=api.allowed_verify_commands(config),
+                verification_timeout_seconds=verification_timeout,
+                check_timeouts=check_timeouts,
                 # None, not empty tuples, when no file was read: the permission
                 # view infers a withdrawal only from a source it could read (#314).
                 user_tool_choices=(api.user_choices.load(config) if api.configuration_read(args)

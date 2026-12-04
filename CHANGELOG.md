@@ -7,6 +7,18 @@ All notable changes to this project are documented here. This project follows
 
 ### Added
 
+- **Verification timeouts per project and per check (#377).**
+  `code_cycle.allowed_commands.timeout_seconds` sets the command timeout of
+  every configured check (default `600`, as before) and
+  `allowed_commands.check_timeouts` overrides it for one check. The hook
+  requires an explicit Bash `timeout` of at least the resolved value for that
+  check, a Claude stage's `BASH_DEFAULT_TIMEOUT_MS` / `BASH_MAX_TIMEOUT_MS`
+  follow the longest, and a configuration whose checks cannot fit the stage
+  deadline (`--timeout`, default 6 hours) is refused at load naming the check.
+  A value that is not a positive integer is refused. A check that hits its
+  timeout stays `unverified` (`time_limit`, now with `check_timeout_seconds`),
+  never a pass. With no new key nothing changes. A runtime older than this
+  change rejects the keys as unknown. See `docs/configuration.md`.
 - **Durable recovery checkpoints for writing stages (#503, absorbs #525).**
   An `implement` or `resolve` stage in a Git worktree records the exact staged,
   unstaged and eligible untracked state as Git objects behind a private

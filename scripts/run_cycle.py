@@ -118,6 +118,7 @@ from grants import (
     load_resume_requests, parse_grant_options, terminal_prompt,
 )
 from executors import (
+    DEFAULT_DISPATCH_TIMEOUT_SECONDS,
     DispatchResult,
     ReadinessPolicy,
     Registry,
@@ -164,8 +165,9 @@ from router import (
     load_profiles,
     load_routing_strategy,
 )
-from stage_permissions import (NOTICE_LIMIT, PolicyError, StagePolicy, preapproved_notice,
-                               prompt_note, validate_verify_prefix)
+from stage_permissions import (DEFAULT_VERIFICATION_TIMEOUT_SECONDS, NOTICE_LIMIT, PolicyError,
+                               StagePolicy, preapproved_notice, prompt_note,
+                               validate_verify_prefix)
 from stage_signals import boundary_rule_fired, collect_change_signals
 from telemetry import (
     AWAITING_CI_STATUS,
@@ -552,11 +554,12 @@ def load_config(path: Path) -> dict:
         if not isinstance(allowed_commands, dict):
             raise CycleDriverError(
                 f"{path}: code_cycle.allowed_commands must be a mapping")
-        unknown = sorted(str(key) for key in set(allowed_commands) - {"test", "verify"})
+        known_commands = ("test", "verify", "timeout_seconds", "check_timeouts")
+        unknown = sorted(str(key) for key in set(allowed_commands) - set(known_commands))
         if unknown:
             raise CycleDriverError(
                 f"{path}: unknown key under code_cycle.allowed_commands: "
-                + ", ".join(unknown) + "; known keys are test, verify")
+                + ", ".join(unknown) + "; known keys are " + ", ".join(known_commands))
         if "test" in allowed_commands:
             command = allowed_commands["test"]
             if not isinstance(command, str) or not command.strip():
@@ -582,6 +585,10 @@ def load_config(path: Path) -> dict:
                     raise CycleDriverError(
                         f"{path}: code_cycle.allowed_commands.verify entry {entry!r}: "
                         f"{error}") from error
+        try:
+            verification_timeouts_of(config)
+        except CycleDriverError as error:
+            raise CycleDriverError(f"{path}: {error}") from error
 
     try:
         load_routing_strategy(config)
@@ -605,6 +612,82 @@ def allowed_verify_commands(config: dict) -> tuple[str, ...]:
     """The validated verification prefixes, when the repository declares them."""
     allowed = (config.get("code_cycle") or {}).get("allowed_commands") or {}
     return tuple(" ".join(entry.split()) for entry in allowed.get("verify") or ())
+
+
+def _timeout_seconds(value: object, where: str) -> int:
+    """A positive whole number of seconds, or the reason it is not one."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise CycleDriverError(f"{where} must be a positive integer number of seconds, "
+                               f"not {value!r}")
+    if value <= 0:
+        raise CycleDriverError(f"{where} must be a positive integer number of seconds, "
+                               f"not {value}")
+    return value
+
+
+def _configured_check_ids(config: dict) -> dict[str, str]:
+    """Check ID -> exact command, in the order the checks run (#377)."""
+    checks = {}
+    test = allowed_test_command(config)
+    if test:
+        checks["configured-test"] = " ".join(test.split())
+    for entry in allowed_verify_commands(config):
+        checks[f"verify:{entry}"] = entry
+    return checks
+
+
+def verification_timeouts_of(config: dict, stage_deadline: int | None = None
+                             ) -> tuple[int, tuple[tuple[str, int], ...]]:
+    """The command timeout of each configured check, validated (#377).
+
+    Returns the project's default in seconds and the per-check overrides by check
+    ID (`configured-test`, `verify:<prefix>`). Without configuration that is the
+    600 s the toolkit always used and no overrides. Three limits stay distinct:
+    the command timeout resolved here, the agent's Bash-call timeout derived
+    from it at dispatch, and the stage deadline (`--timeout`, else the
+    executor's default). When any timeout is configured, the checks of one
+    stage run one after another, so their timeouts must add up to no more than
+    the stage deadline; the first check that does not fit is named. A
+    configuration that cannot fit fails here instead of being cut at run time.
+    """
+    allowed = (config.get("code_cycle") or {}).get("allowed_commands") or {}
+    default = DEFAULT_VERIFICATION_TIMEOUT_SECONDS
+    if "timeout_seconds" in allowed:
+        default = _timeout_seconds(allowed["timeout_seconds"],
+                                   "code_cycle.allowed_commands.timeout_seconds")
+    overrides: dict[str, int] = {}
+    declared = allowed.get("check_timeouts")
+    if declared is not None:
+        if not isinstance(declared, dict):
+            raise CycleDriverError("code_cycle.allowed_commands.check_timeouts must be a mapping "
+                                   "from a check to its timeout in seconds")
+        checks = _configured_check_ids(config)
+        for key, value in declared.items():
+            label = f"code_cycle.allowed_commands.check_timeouts[{key!r}]"
+            seconds = _timeout_seconds(value, label)
+            wanted = " ".join(str(key).split())
+            check_id = next((identity for identity, command in checks.items()
+                             if wanted in {identity, command}), None)
+            if check_id is None:
+                raise CycleDriverError(
+                    f"{label} names no configured check; use configured-test or the exact "
+                    "command of allowed_commands.test or allowed_commands.verify")
+            if check_id in overrides:
+                raise CycleDriverError(f"{label} repeats the timeout of check {check_id}")
+            overrides[check_id] = seconds
+    if "timeout_seconds" not in allowed and not overrides:
+        return default, ()
+    deadline = stage_deadline or DEFAULT_DISPATCH_TIMEOUT_SECONDS
+    total = 0
+    for check_id in _configured_check_ids(config):
+        seconds = overrides.get(check_id, default)
+        total += seconds
+        if total > deadline:
+            raise CycleDriverError(
+                f"the command timeout of check {check_id} ({seconds} s) does not fit the stage "
+                f"deadline of {deadline} s: the configured checks need {total} s together. "
+                "Lower a timeout or raise --timeout")
+    return default, tuple(overrides.items())
 
 
 def base_branch_of(config: dict, cwd: str | None, run=subprocess.run) -> str | None:
@@ -2401,6 +2484,8 @@ def run_cycle(
     comment_reader: Callable[[str, str, str | None], list[ProviderComment]] | None = None,
     allowed_test_command: str | None = None,
     allowed_verify_commands: tuple[str, ...] = (),
+    verification_timeout_seconds: int = DEFAULT_VERIFICATION_TIMEOUT_SECONDS,
+    check_timeouts: tuple[tuple[str, int], ...] = (),
     user_tool_choices: dict | None = None,
     base_branch: str | None = None,
     policy_code_host: str | None = None,
@@ -2457,6 +2542,9 @@ def run_cycle(
     GitHub; otherwise each dispatch reports it inactive and keeps its tooling.
     `allowed_test_command` and `allowed_verify_commands` are the verification
     it may run, and `base_branch` the branch no stage may push to.
+    `verification_timeout_seconds` and `check_timeouts` (#377) are the command
+    timeout of those checks, by default and by check ID; see
+    `verification_timeouts_of`.
     `policy_code_host` is the code host the policy assumes when `code_host` is
     not configured, inferred from an unambiguous GitHub `origin`.
 
