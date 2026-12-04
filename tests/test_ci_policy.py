@@ -27,6 +27,7 @@ import cycle_history as ch  # noqa: E402
 import cycle_journal as cj  # noqa: E402
 import cycle_plan  # noqa: E402
 import cycle_review_gate  # noqa: E402
+import cycle_session  # noqa: E402
 import review_contract as contract  # noqa: E402
 import run_cycle as rc  # noqa: E402
 import telemetry as tm  # noqa: E402
@@ -143,7 +144,8 @@ class FakeGitHub:
         number = len(self.items) + 1
         self.items.append(contract.ProviderComment(
             author=author, body=body, id=str(100 + number),
-            updated_at=f"2026-10-13T10:{number // 60:02d}:{number % 60:02d}Z"))
+            updated_at=f"2026-10-13T10:{number // 60:02d}:{number % 60:02d}Z",
+            url=f"https://github.com/owner/api/pull/4#issuecomment-{100 + number}"))
 
 
 def receipt(stage: str, attempt: str, status: str, head: str, *, number: str = "4") -> str:
@@ -605,7 +607,8 @@ class AccumulatingCommentTests(unittest.TestCase):
         session.trusted_authors = ("reviewer",)
         session.repo_id = "owner/api"
         session.remote.comments.return_value = [
-            contract.ProviderComment(body=body, author="reviewer", id="1")]
+            contract.ProviderComment(body=body, author="reviewer", id="1",
+                                     url="https://github.com/owner/api/pull/4#issuecomment-1")]
         session.report = rc.CycleReport(repo_id="owner/api", task_id="t")
         result = cycle_review_gate.ReviewGate.receipt_problem(
             session, "review", HEAD, {self.ATTEMPT})
@@ -629,8 +632,11 @@ class AccumulatingCommentTests(unittest.TestCase):
 
         result, report = self.problem(body)
 
-        self.assertIn("its receipt cannot be read", str(result))
+        self.assertIn("rejected receipt", str(result))
         self.assertIn("conflicting revision and plan_revision", str(result))
+        self.assertIn("comment_id=1", str(result))
+        self.assertIn("https://github.com/owner/api/pull/4#issuecomment-1", str(result))
+        self.assertIn(f"attempt_id={self.ATTEMPT}", str(result))
         self.assertEqual([], report.notes)
 
     def test_an_unattributable_malformed_receipt_naming_the_attempt_stops(self) -> None:
@@ -639,7 +645,7 @@ class AccumulatingCommentTests(unittest.TestCase):
 
         result, _ = self.problem(body)
 
-        self.assertIn("its receipt cannot be read", str(result))
+        self.assertIsNone(result)
 
     def test_an_unattributable_malformed_receipt_of_nobody_is_a_warning(self) -> None:
         body = "<!-- code-cycle-stage {not json} -->\n" + receipt(
@@ -648,7 +654,22 @@ class AccumulatingCommentTests(unittest.TestCase):
         result, report = self.problem(body)
 
         self.assertIsNone(result)
-        self.assertIn("<unknown>", report.notes[0][1])
+        self.assertIn("attempt_id=unknown", report.notes[0][1])
+
+
+class StopCauseTests(unittest.TestCase):
+    def test_independent_stop_causes_are_unique_entries_in_stable_order(self) -> None:
+        entries = cycle_session.stop_cause_entries(
+            "rejected receipt: invalid revision\nrejected receipt: invalid revision",
+            ["refused by claude_permission: command B", "refused by hook_bash: command A",
+             "refused by hook_bash: command A"],
+        )
+
+        self.assertEqual([
+            "rejected receipt: invalid revision",
+            "refused by claude_permission: command B",
+            "refused by hook_bash: command A",
+        ], entries)
 
 
 class ReceiptTests(ParallelTestCase):
@@ -833,6 +854,17 @@ class ResumeTests(ParallelTestCase):
     def clean_history(self, head: str = HEAD, status: str = AWAITING) -> None:
         self.github.publish(published("review", status, head, "attempt-earlier", 1))
 
+    def rejected_history(self, attempt: str = "attempt-earlier") -> None:
+        body = published("review", AWAITING, HEAD, attempt, 1)
+        body = body.replace('"finding_outcomes": []',
+                            '"plan_id": "p", "revision": 4, "plan_revision": 5, '
+                            '"plan_digest": "' + "f" * 64 + '", "finding_outcomes": []')
+        self.github.publish(body)
+
+    def journal_attempt(self, attempt: str = "attempt-earlier"):
+        return [{"change_request_id": "4", "role": "review", "attempt_id": attempt,
+                 "correlation": {"head_sha": HEAD}}]
+
     def resume(self, **kw):
         kw.setdefault("start_from", "rereview")
         kw.setdefault("change_request_id", "4")
@@ -916,6 +948,81 @@ class ResumeTests(ParallelTestCase):
         self.assertIn(HEAD, report.stopped_because)
         self.assertIn("duplicate rereview dispatch", report.stopped_because)
         self.assertEqual([], self.dispatched("rereview"))
+
+    def test_rejected_receipt_without_a_journal_attempt_warns_and_dispatches_review(self) -> None:
+        self.stages(rereview=[(AWAITING, {})])
+        self.rejected_history()
+        self.github.set_checks(HEAD, PASSED)
+
+        report = self.resume()
+
+        self.assertEqual(rc.APPROVED_END, report.status)
+        self.assertEqual(1, len(self.dispatched("rereview")))
+        warning = "\n".join(text for _, text in report.notes)
+        self.assertIn("warning: rejected receipt", warning)
+        self.assertIn("comment_id=101", warning)
+        self.assertIn("https://github.com/owner/api/pull/4#issuecomment-101", warning)
+        self.assertIn("attempt_id=attempt-earlier", warning)
+
+    def test_rejected_receipt_of_the_journaled_attempt_stops_with_diagnosis(self) -> None:
+        self.rejected_history()
+        session = mock.Mock()
+        session.pull_number.return_value = "4"
+        session.remote = self.github
+        session.checks_provider.pull.return_value = gate.PullState("OPEN", HEAD, "main")
+        session.repo_id = "owner/api"
+        session.state.change_request_id = "4"
+        session.api = rc
+        session.trusted_authors = ("reviewer",)
+        session.telemetry.path = "/tmp/journal.sqlite"
+        session.task_id = "API-7"
+        session.parallel = True
+        session.report = rc.CycleReport(repo_id="owner/api", task_id="API-7")
+        session.recorder.review_reused = False
+        session.start_from = "rereview"
+        session.automatic_resume = True
+        session.stop.return_value = ("stopped", "diagnostic")
+        with mock.patch.object(cycle_review_gate, "journal_events",
+                               return_value=self.journal_attempt()):
+            result, stopped = cycle_review_gate.ReviewGate.reusable_review(session)
+
+        self.assertIsNone(result)
+        self.assertEqual(("stopped", "diagnostic"), stopped)
+        reason = session.stop.call_args.args[0]
+        self.assertIn("rejected receipt", reason)
+        self.assertIn("comment_id=101", reason)
+        self.assertIn("https://github.com/owner/api/pull/4#issuecomment-101", reason)
+        self.assertIn("attempt_id=attempt-earlier", reason)
+
+    def test_explicit_review_resume_supersedes_a_rejected_journaled_receipt(self) -> None:
+        self.stages(review=[(AWAITING, {})])
+        self.rejected_history()
+        self.github.set_checks(HEAD, PASSED)
+        with mock.patch.object(cycle_review_gate, "journal_events",
+                               return_value=self.journal_attempt()):
+            report = self.resume(start_from="review")
+
+        self.assertEqual(rc.APPROVED_END, report.status)
+        self.assertEqual(1, len(self.dispatched("review")))
+        warning = "\n".join(text for _, text in report.notes)
+        self.assertIn("warning: rejected receipt", warning)
+        self.assertIn("comment_id=101", warning)
+        self.assertIn("https://github.com/owner/api/pull/4#issuecomment-101", warning)
+        self.assertIn("attempt_id=attempt-earlier", warning)
+
+    def test_newer_clean_review_supersedes_an_older_rejected_receipt(self) -> None:
+        self.stages()
+        self.rejected_history(attempt="attempt-earlier")
+        self.github.publish(published("review", AWAITING, HEAD, "attempt-later", 2))
+        self.github.set_checks(HEAD, PASSED)
+        with mock.patch.object(cycle_review_gate, "journal_events",
+                               return_value=self.journal_attempt("attempt-later")):
+            report = self.resume(automatic_resume=True)
+
+        self.assertEqual(rc.APPROVED_END, report.status)
+        self.assertEqual([], self.dispatched("rereview"), report.explain())
+        self.assertTrue(self.closing()["review_reused"])
+        self.assertIn("warning: rejected receipt", "\n".join(text for _, text in report.notes))
 
     def test_automatic_resume_after_comment_only_resolution_runs_rereview(self) -> None:
         self.stages()
