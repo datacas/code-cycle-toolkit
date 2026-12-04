@@ -89,6 +89,8 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         self.comment_reader = options["comment_reader"]
         self.allowed_test_command = options["allowed_test_command"]
         self.allowed_verify_commands = options["allowed_verify_commands"]
+        self.verification_timeout_seconds = options["verification_timeout_seconds"]
+        self.check_timeouts = tuple(options["check_timeouts"])
         self.user_tool_choices = options["user_tool_choices"]
         self.base_branch = options["base_branch"]
         self.policy_code_host = options["policy_code_host"]

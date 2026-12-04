@@ -75,6 +75,20 @@ class PlanRuntime:
     plan_store: Any = None
     recorded_commands: Any = None
     plan_conclusion: str | None = None
+    #: The command timeout of the configured checks (#377); the session overrides them.
+    verification_timeout_seconds: int = 600
+    check_timeouts: tuple[tuple[str, int], ...] = ()
+    allowed_test_command: str | None = None
+    allowed_verify_commands: tuple[str, ...] = ()
+
+    def command_timeout_seconds(self: Any, command: str) -> int:
+        """The command timeout of the check that runs `command`, in seconds."""
+        policy = CommandPolicy(
+            role="verify", test_command=self.allowed_test_command,
+            verify_prefixes=tuple(self.allowed_verify_commands),
+            verification_timeout_seconds=self.verification_timeout_seconds,
+            check_timeouts=self.check_timeouts)
+        return policy.command_timeout_seconds(command)
 
     def initialize_plan(self: Any, supplied, security_rule) -> None:
         self.security_rule = security_rule or GateRule()
@@ -519,6 +533,7 @@ class PlanRuntime:
             if check.required and plan.current(check.id, self.plan_head) == "unverified":
                 plan = plan.record(CheckResult(check.id, self.plan_head, "unverified",
                     evidence=({"command": check.command, "limit_seconds": limit,
+                               "check_timeout_seconds": self.command_timeout_seconds(check.command),
                                "exit_code": None, "executed": None},),
                     cause="time_limit", attempts=({"limit_seconds": limit,
                         "evidence": outcome.result.failure_summary()},)))
@@ -560,11 +575,16 @@ class PlanRuntime:
             _git_output(source, "clone", "--no-hardlinks", "--no-checkout", source, directory, timeout=300)
             _git_output(directory, "remote", "remove", "origin")
             _git_output(directory, "checkout", "--detach", self.plan_head)
+            timeouts = {check.id: self.command_timeout_seconds(check.command) for check in pending}
+            allowance = (f"{next(iter(timeouts.values()))} seconds for each configured check"
+                         if len(set(timeouts.values())) == 1 else
+                         "the seconds named here for each configured check, "
+                         + json.dumps(timeouts, sort_keys=True))
             instruction = (f"Run cc-verify on HEAD {self.plan_head}. Run only these pending required checks "
                 + json.dumps([check.to_dict() for check in pending])
                 + ". Do not review, change source, commit or publish. Return VERIFICATION_RESULT "
                 "with version=2, head_sha and checks, including unverified causes. Run every command "
-                "in the foreground and allow at least 600 seconds for each configured check. "
+                f"in the foreground and allow at least {allowance}. "
                 "No general CI result satisfies a check.")
             kwargs = {**self.dispatch_kwargs, "cwd": directory,
                 "workspace": DisposableWorkspace(directory, source), "writable_dirs": (),

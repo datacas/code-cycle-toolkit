@@ -130,6 +130,7 @@
       "test_issue_snapshot",
       "test_verification_plan",
       "test_verification_decisions",
+      "test_verification_timeouts",
       "test_orca_plan",
       "test_stats",
       "test_support",

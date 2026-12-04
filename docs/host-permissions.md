@@ -268,6 +268,11 @@ Plus, for implementation, resolution, review and rereview only, the repository's
 and rereview run them **only inside their disposable clone**. Without either key
 no verification command is preauthorized; an operation outside the table asks
 for consent. See [Configuration → Allowed commands](configuration.md#allowed-commands).
+A Claude stage's Bash timeout for those commands is 600 s by default; the
+project raises it per project or per check with `allowed_commands.timeout_seconds`
+and `allowed_commands.check_timeouts` ([Verification timeouts](configuration.md#verification-timeouts)).
+The hook refuses an explicit `timeout` below the resolved value of the check and
+leaves every other command alone.
 
 ### Exact consent for Git, gh and Compose (#456)
 
