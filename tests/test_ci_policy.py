@@ -666,9 +666,9 @@ class StopCauseTests(unittest.TestCase):
         )
 
         self.assertEqual([
+            "rejected receipt: invalid revision",
             "refused by claude_permission: command B",
             "refused by hook_bash: command A",
-            "rejected receipt: invalid revision",
         ], entries)
 
 
@@ -1004,6 +1004,11 @@ class ResumeTests(ParallelTestCase):
 
         self.assertEqual(rc.APPROVED_END, report.status)
         self.assertEqual(1, len(self.dispatched("review")))
+        warning = "\n".join(text for _, text in report.notes)
+        self.assertIn("warning: rejected receipt", warning)
+        self.assertIn("comment_id=101", warning)
+        self.assertIn("https://github.com/owner/api/pull/4#issuecomment-101", warning)
+        self.assertIn("attempt_id=attempt-earlier", warning)
 
     def test_newer_clean_review_supersedes_an_older_rejected_receipt(self) -> None:
         self.stages()

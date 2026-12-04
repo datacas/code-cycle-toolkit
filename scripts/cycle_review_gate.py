@@ -337,6 +337,11 @@ class ReviewGate:
                 return None, self.stop(
                     "\n".join(sorted(set(gated))), self.api.UNRESOLVED_END,
                     stop_reason="no_progress")
+            if gated:
+                for diagnostic in sorted(set(gated)):
+                    line = "warning: " + diagnostic
+                    if all(text != line for _, text in self.report.notes):
+                        self.report.note(line)
             # A rejected receipt never supplies evidence for reuse. `--from
             # review|rereview` is the explicit recovery path and dispatches a
             # fresh attempt, which supersedes the journaled gate.

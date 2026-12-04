@@ -34,8 +34,12 @@ else:
 
 
 def stop_cause_entries(primary: str, independent: list[str]) -> list[str]:
-    """Keep stop causes as unique text entries in a stable order."""
-    return sorted(set([*primary.splitlines(), *independent]))
+    """Keep the primary reason first, then unique independent causes in stable order."""
+    primary_entries = [entry for entry in primary.splitlines() if entry]
+    primary_head = primary_entries[0] if primary_entries else ""
+    other_entries = sorted({entry for entry in [*primary_entries[1:], *independent]
+                            if entry and entry != primary_head})
+    return ([primary_head] if primary_head else []) + other_entries
 
 
 class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, StageLoop):
