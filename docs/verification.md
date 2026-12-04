@@ -645,6 +645,10 @@ gh pr view <n> --json isDraft,headRefName,baseRefName,labels,statusCheckRollup
 gh pr checks <n>          # output kept even on non-zero exit: it is evidence
 ```
 
+### Command timeout of a configured check
+
+A configured check (`allowed_commands.test`, `allowed_commands.verify`) runs in the foreground under a command timeout: 600 s unless the project raises it with `allowed_commands.timeout_seconds`, or one check with `allowed_commands.check_timeouts` ([Configuration](configuration.md#verification-timeouts)). The hook requires an explicit Bash `timeout` of at least the resolved value for that check, and a Claude stage's Bash environment allows the longest configured one. A configuration whose checks cannot fit the stage deadline is refused when it is loaded, naming the check. A check that reaches its timeout is `unverified` with cause `time_limit`, never a pass: it keeps the conclusion at `not_verified` while it is required, so the cycle cannot end `READY_FOR_MANUAL_MERGE`, and the evidence keeps both the stage limit and the check's own timeout.
+
 ### Stages that push wait for their head
 
 A local pass isn't the change request's result. `cc-implement-issue` after it opens the PR, and `cc-resolve-comments` after it pushes a fix, wait for the checks **of the head SHA they pushed**, never an earlier run's, while any is queued or running. The wait is bounded by the repository's own timeout, or about 15 minutes when it states none. Their shared section *Checks of the pushed head* holds the rule.

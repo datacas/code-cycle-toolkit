@@ -70,6 +70,9 @@ code_cycle:
     verify:                         # exact prefixes a stage may extend with arguments
       - python3 scripts/validate-package.py
       - python3 -m unittest
+    timeout_seconds: 600            # command timeout of every configured check; default 600
+    check_timeouts:                 # per check, overriding timeout_seconds for that check only
+      python3 -m unittest: 2400
   ci:
     policy: strict                  # strict | parallel (GitHub only); --ci-policy overrides
     timeout: 900                    # seconds the parallel CI gate waits for one SHA
@@ -116,6 +119,8 @@ All keys live under `code_cycle`. `run_cycle.py` **refuses any key not in this t
 | `resolve.effort` | `low` · `medium` · `high` · `max` | primary resolve uses `high`; an explicit value disables automatic escalation | `run_cycle.py` |
 | `allowed_commands.test` | one exact command string; wildcards and shell operators are refused | unset: no stage may run tests | `run_cycle.py`; the command table of implementation and resolution, and of review and rereview inside their disposable clone ([host permissions](host-permissions.md)) |
 | `allowed_commands.verify` | non-empty list of exact command prefixes; a stage may append arguments. Wildcards, variables, shell operators, a bare interpreter or shell, inline code (`python3 -c`, `node -e`) and launchers without a target (`npx`, `npm run`) are refused | unset: no verification command | same as `test`. A runtime older than #142 rejects this key as unknown |
+| `allowed_commands.timeout_seconds` | positive integer number of seconds; zero, negative, fractional, boolean and non-numeric values are refused | `600` | `run_cycle.py`; the hook and the dispatch environment of every Claude stage ([Verification timeouts](#verification-timeouts)). A runtime older than #377 rejects this key as unknown |
+| `allowed_commands.check_timeouts` | mapping from a check to its timeout, same value rule. A key is `configured-test`, the exact `test` command, `verify:<entry>` or the exact `verify` entry; any other key is refused | unset: every check uses `timeout_seconds` | same as `timeout_seconds` |
 | `ci.policy` | `strict` · `parallel` | `strict` | `run_cycle.py`, both orchestrators |
 | `ci.timeout` | whole seconds, 1 to 86400 | `900` | `run_cycle.py` and the orchestrators' `ci_gate.py` call, under `parallel` |
 | `docker.host_socket_access` | boolean | `false`: a stage that needs Docker asks first. `true` authorizes the `docker_host` grant in advance for both of its scopes. On Linux both native sandboxes open every reachable Unix socket; the grant also allows persistent writes to the resolved `DOCKER_CONFIG` directory (`~/.docker` by default), which can hold contexts, plugins and credential-helper settings. A path equal to or containing the user's home directory is refused. Claude's command hook still limits Docker to the listed Compose commands. A runtime `docker build` probe checks socket access and Buildx state writes inside the selected sandbox before Docker-dependent checks run | `run_cycle.py` (sensitive grants) |
@@ -343,6 +348,31 @@ The current baseline is checked in CI in lock mode, so CI fails if resolved
 diagnostics have not been removed from the baseline. Update it locally by
 running `basedpyright` after fixing diagnostics, then commit the resulting
 baseline change.
+
+### Verification timeouts
+
+A configured check (`allowed_commands.test`, each `allowed_commands.verify` entry) used to have one fixed 600 s limit. Three limits are now distinct:
+
+| Limit | Set by | What it bounds |
+|---|---|---|
+| Command timeout | `allowed_commands.timeout_seconds` (default `600`) and `allowed_commands.check_timeouts` (per check, wins for that check only) | How long one configured check may run. The hook requires an explicit Bash `timeout` of at least this many milliseconds for that check; a lower one is refused with `verification_timeout`. A Bash call that sets no timeout is unaffected |
+| Bash-call timeout | derived: the longest of the project value and every per-check value | `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` of a Claude stage, so the executor never cuts a configured check short. A non-verification command is not otherwise changed |
+| Stage deadline | `--timeout`, else the executor's default of 6 hours | The whole stage. The checks of one stage run one after another, so their command timeouts must add up to no more than it |
+
+```yaml
+code_cycle:
+  allowed_commands:
+    test: python3 -m unittest discover -s tests
+    verify: [basedpyright]
+    timeout_seconds: 900
+    check_timeouts:
+      python3 -m unittest discover -s tests: 2400   # or configured-test: 2400
+      basedpyright: 1200                            # or verify:basedpyright: 1200
+```
+
+With none of these keys nothing changes: every check keeps 600 s, the environment keeps `600000` ms, and a short `--timeout` is not a new refusal. As soon as any timeout is configured, `run_cycle.py` checks the sum against the stage deadline when it loads the file and again with the run's `--timeout`, and refuses a configuration that does not fit with a message that names the first check that overflows (`the command timeout of check verify:basedpyright (7200 s) does not fit the stage deadline of 3600 s: the configured checks need 7800 s together`), instead of cutting it at run time. A large value hides a hung command until it expires; the stage deadline and the cycle budget still bound it. An override replaces the value of its own check only, and never removes or weakens a required check.
+
+A check that exceeds its timeout is never a pass. The verification plan records it `unverified` with cause `time_limit` and the limits in its evidence (`limit_seconds` for the stage, `check_timeout_seconds` for the check), a required check in that state keeps the conclusion at `not_verified`, and the cycle cannot end `READY_FOR_MANUAL_MERGE` ([Verification](verification.md)). A Codex stage runs under its own per-command limit, which these keys cannot raise; that is a real limit of the executor ([capability parity audit](capability-parity-audit.md), PA-33).
 
 **Upgrading.** A cycle that used to run tests through a stage's inherited permissions now needs `allowed_commands.test` or `allowed_commands.verify`. A runtime older than this change refuses `verify` as an unknown key, so update the runtime before adding it.
 

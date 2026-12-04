@@ -191,9 +191,11 @@ cites as evidence, such as a test failure, a check state, or a command result.
 - In a dispatched non-interactive (`claude -p`) run, run verification in the
   foreground, wait for it, and never end the turn while a command is pending:
   no notification arrives after the session ends, so a background command
-  leaves no result. A configured check that cannot finish within 10 minutes is
-  a verification timeout reported as `BLOCKED`, not a failure and not a
-  sandbox problem.
+  leaves no result. A configured check that cannot finish within its command
+  timeout (10 minutes unless the project configures another, which the stage's
+  instructions state) is a verification timeout reported as `BLOCKED`, not a
+  failure and not a sandbox problem. Never set a Bash timeout below that
+  check's limit.
 
 ## Recover environment access before stopping
 
