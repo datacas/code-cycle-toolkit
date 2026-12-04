@@ -43,7 +43,7 @@ class VerificationDecisionsTests(unittest.TestCase):
         runtime.verification_resume = False
         runtime.verification_retry = False
         runtime.authorized_bindings = lambda: (self.check.command,)
-        runtime.report = SimpleNamespace(pending_verification=[], verification_questions=[])
+        runtime.report = SimpleNamespace(pending_verification=[], verification_questions=[], verdict="APPROVED")
         runtime.journal = Journal(self.path, "owner/repo", "414", "cycle-test")
         runtime.stop = Mock(return_value="stopped")
         return runtime
@@ -74,6 +74,27 @@ class VerificationDecisionsTests(unittest.TestCase):
         self.assertEqual(rows[0]["correlation"]["head_sha"], self.head)
         self.assertEqual(rows[0]["correlation"]["check"], self.check.id)
         self.assertIn("conditions", rows[0]["correlation"])
+
+    def test_final_approved_rereview_retains_matching_accept_when_no_checks_are_pending(self):
+        session = self.session()
+        session.verification_decision(self.head)
+        key = session.report.verification_questions[0]["id"]
+        accepted = self.session(answers={key: "accept"})
+        self.assertIsNone(accepted.verification_decision(self.head))
+
+        # A later reconstructed criterion map can leave the plan incomplete
+        # even though its current check list has no unverified result. The
+        # final approval barrier must retain the matching accepted decision.
+        coverage_gap = VerificationPlan(
+            Criteria("github", "b" * 64, "evaluable", ("works", "missing")),
+            (self.check,),
+            (CheckResult(self.check.id, self.head, "pass", ({"exit_code": 0, "executed": 1},)),),
+        )
+        accepted.state.verification_plan = coverage_gap
+        accepted.execution_plan = replace(accepted.execution_plan, verification=coverage_gap)
+        self.assertIsNone(accepted.verification_decision(self.head, final_approval=True))
+        self.assertEqual(accepted.report.pending_verification[0]["decision"], "accept")
+        self.assertEqual(accepted.report.pending_verification[0]["head_sha"], self.head)
 
     def test_changed_head_or_check_invalidates_answer(self):
         session = self.session()
@@ -155,6 +176,15 @@ class VerificationDecisionsTests(unittest.TestCase):
         report = CycleReport("owner/repo", "414", status="VERIFICATION_INCOMPLETE")
         self.assertFalse(report.approved)
         self.assertEqual(json.loads(json.dumps(report.__dict__))["status"], "VERIFICATION_INCOMPLETE")
+
+    def test_verification_documentation_states_each_decision_outcome(self):
+        documentation = (Path(__file__).resolve().parents[1] / "docs" / "verification.md").read_text()
+        self.assertIn("**`accept`**", documentation)
+        self.assertIn("**`outside`**", documentation)
+        self.assertIn("**deny**", documentation)
+        self.assertIn("`HUMAN_INTERVENTION` with `stop_reason=verification_unverified`", documentation)
+        self.assertGreaterEqual(documentation.count(
+            "`VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`"), 2)
 
 
 if __name__ == "__main__":
