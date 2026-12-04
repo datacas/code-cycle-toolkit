@@ -1120,8 +1120,11 @@ class NativeExecutionPlanTests(RunCycleTestCase):
     def test_verification_only_unavailable_environment_stops_once(self):
         self.verification_resume_fixture("unverified")
 
-    def test_accepted_unverified_resume_reaches_ci_without_repeating_review(self):
-        self.verification_resume_fixture("unverified", accept=True)
+    def test_accept_after_review_stop_finishes_rereview_resume_incomplete(self):
+        self.verification_resume_fixture("unverified", accept=True, prior_review_stage="review")
+
+    def test_accept_after_rereview_stop_finishes_rereview_resume_incomplete(self):
+        self.verification_resume_fixture("unverified", accept=True, prior_review_stage="rereview")
 
     def test_accepted_unverified_resume_keeps_normal_ci_failure_handling(self):
         self.verification_resume_fixture("unverified", accept=True, ci_failed=True)
@@ -1136,7 +1139,8 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         self.verification_resume_fixture("pass", policy_change=True)
 
     def verification_resume_fixture(self, result, tamper=False, policy_change=False,
-                                    objective="merge_ready", accept=False, ci_failed=False, groups=False):
+                                    objective="merge_ready", accept=False, ci_failed=False, groups=False,
+                                    prior_review_stage="review"):
         import cycle_history as ch
         import cycle_session
         import verification_plan as vp
@@ -1160,7 +1164,7 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         receipt = ch.CycleHistoryStore(self.store.path).save_plan(old, cycle_id="cycle-before",
             change_request_id="4", provenance="stopped", stop_reason="verification_unverified")
         comment = contract.ProviderComment(author="reviewer", id="1", body=contract.format_stage_evidence({
-            "schema": 2, "repo": "owner/api", "change_request_id": "4", "stage": "review",
+            "schema": 2, "repo": "owner/api", "change_request_id": "4", "stage": prior_review_stage,
             "attempt_id": "attempt-review", "head_sha": head, "status": "APPROVED",
             "finding_outcomes": [], **receipt}))
         seen = []
@@ -1243,11 +1247,16 @@ class NativeExecutionPlanTests(RunCycleTestCase):
             gate.assert_called_once()
             self.assertFalse(report.approved)
             self.assertNotIn("resume with --from", report.explain())
+            self.assertEqual(report.stop_reason, "verification_unverified")
+            self.assertIn(f"check-1 on {head} (accepted as not_verified)", report.stopped_because)
+        elif result == "unverified":
+            self.assertIn(f"Required check check-1 remains not_verified on {head[:12]}",
+                          report.stopped_because)
         if completed and objective == "verified_change":
             self.assertEqual(report.stop_reason, "approved")
             self.assertFalse(report.approved)
             gate.assert_not_called()
-        if result == "unverified" or tamper:
+        if (result == "unverified" or tamper) and not accept:
             self.assertEqual(report.stop_reason, "verification_unverified")
         self.assertEqual(len(seen), (2 if groups else 1) if result == "pass" or tamper else 0)
         if seen:

@@ -429,20 +429,31 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                 == "recovered_pending_verification"):
             refusals_are_warnings = True
         if status == self.api.APPROVED_END:
-            barrier = self.verification_barrier()
+            barrier = self.verification_barrier(final_approval=True)
             if barrier is not None:
                 return barrier
             declined = [item for item in self.state.declined_checks.values()
                         if not any(pending.get("check") == item["check"]
                                    for pending in self.report.pending_verification)]
             if self.report.pending_verification or declined:
-                accepted = bool(self.report.pending_verification)
+                accepted = any(item.get("decision") == "accept"
+                               for item in self.report.pending_verification)
                 self.report.pending_verification = [*self.report.pending_verification, *declined]
                 status = "VERIFICATION_INCOMPLETE"
                 stop_reason = "verification_unverified"
-                because = ("Required verification accepted as not_verified; other applicable stages and CI completed."
-                           if accepted else
-                           "A declined configured check remains not_verified; other applicable stages and CI completed.")
+                pending = self.report.pending_verification
+                if accepted:
+                    accepted_checks = ", ".join(
+                        f"{item['check']} on {item['head_sha']} (accepted as not_verified)"
+                        for item in pending if item.get("decision") == "accept")
+                    because = (f"Required verification {accepted_checks} remains not_verified; "
+                               "other applicable stages and CI completed.")
+                else:
+                    declined_checks = ", ".join(
+                        f"{item['check']} on {item.get('head_sha') or '(unknown head)'} (denied)"
+                        for item in declined)
+                    because = (f"Required verification {declined_checks} remains not_verified; "
+                               "other applicable stages and CI completed.")
             if status == self.api.APPROVED_END and self.execution_plan.objective != "merge_ready":
                 status = self.api.UNRESOLVED_END
                 stop_reason = ("approved" if self.execution_plan.objective == "verified_change"

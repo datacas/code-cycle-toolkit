@@ -628,6 +628,25 @@ runtime never invents a verdict, and the stop names the check. A denial that
 would break repository integrity, publication, credentials or security
 invariants may still stop the cycle.
 
+The final status depends on the decision and on the rest of the cycle:
+
+- **`accept`** records that the required check remains `not_verified`; it does
+  not satisfy the check. The cycle continues through applicable stages and
+  CI. If the review is `APPROVED` and CI passes, it ends
+  `VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`. The
+  stopped line names the accepted check and the HEAD it applies to.
+- **`outside`** asks the runtime to run the check outside its stage. When no
+  safe, authorized mechanism can provide evidence, the answer remains
+  `HUMAN_INTERVENTION` with `stop_reason=verification_unverified`; the stopped
+  line names the check and HEAD and says outside-stage verification is
+  unavailable. If an authorized mechanism does run it, its evidence is judged
+  by the normal verification rules.
+- **deny** records a permission denial, not an acceptance. The denied check
+  remains `unverified`; after applicable stages and a passing CI gate, the
+  cycle ends `VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`
+  and names the denied check and HEAD. A denial that prevents a required
+  operation from completing can still leave the cycle `BLOCKED`.
+
 ## Where verification runs
 
 Stages that only verify or start services write their artefacts to a **disposable workspace**, never to the source tree. Reviews are read-only. See [Role workspace policy](role-workspace-policy.md).

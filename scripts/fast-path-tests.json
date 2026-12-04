@@ -50,6 +50,10 @@
       "paths": ["docs/host-permissions.md", "docs/capability-parity-audit.md", "docs/verification.md", "docs/execution-plan.md", "docs/review-cycle.md"],
       "tests": ["test_validate_package.ValidatePackageTests.test_report_normalization_behavior_is_documented_and_linked_to_issue"]
     },
+    "verification-decision-documentation": {
+      "paths": ["docs/verification.md"],
+      "tests": ["test_verification_decisions.VerificationDecisionsTests.test_verification_documentation_states_each_decision_outcome"]
+    },
     "spike-fixtures": {
       "paths": ["docs/spikes/**"],
       "tests": ["test_spike_fixture_runner"]
