@@ -420,7 +420,7 @@ class PlanRuntime:
             self.execution_plan = self.require_security(self.execution_plan, "agent added a control")
         self.save_plan()
 
-    def verification_barrier(self: Any, head: str | None = None):
+    def verification_barrier(self: Any, head: str | None = None, *, final_approval: bool = False):
         plan = self.state.verification_plan
         # Recomputed on every pass so an earlier decision never outlives its check.
         self.report.pending_verification = []
@@ -450,15 +450,52 @@ class PlanRuntime:
         if self.plan_conclusion == "failed" or any(plan.current(check.id, current_head) == "fail" for check in required):
             return self.stop("a required verification check failed", stop_reason="stage_not_completed")
         if plan.cap(self.plan_conclusion or "verified", current_head) == "not_verified":
-            return self.verification_decision(current_head)
+            return self.verification_decision(current_head, final_approval=final_approval)
         return None
 
-    def verification_decision(self: Any, head: str):
+    def verification_decision(self: Any, head: str, *, final_approval: bool = False):
         """Ask once per check/HEAD/cause/conditions; acceptance grants no evidence."""
         plan = self.state.verification_plan
         pending = [check for check in plan.checks if check.required
                    and plan.current(check.id, head) == "unverified"]
         if not pending:
+            if final_approval and self.report.verdict == "APPROVED":
+                # A resumed rereview can reach its clean approval after the
+                # accepted check has fallen out of the current pending set
+                # (for example, when the reconstructed criterion map changed).
+                # Preserve only an answer whose frozen key still matches this
+                # check, HEAD, and the current execution conditions.
+                rows = journal_events(self.telemetry.path, self.repo_id, task_id=self.task_id,
+                                      kinds=("decision_asked", "decision_answered"))
+                from cycle_history import plan_projection
+                projected = plan_projection(replace(self.execution_plan, verification=plan))
+                stored = projected["plan"]["verification"]
+                conditions = {"timeout": self.timeout, "commands": self.authorized_bindings(),
+                              "choices": self.user_tool_choices, "consents": self.consent_scopes}
+                accepted = []
+                for check in plan.checks:
+                    if not check.required:
+                        continue
+                    identity = next(item for item in stored["checks"] if item["id"] == check.id)
+                    matching = [row for row in rows if row.get("component") == "verification"
+                                and row.get("kind") == "decision_answered"
+                                and row.get("status") == "accept"
+                                and row.get("correlation", {}).get("head_sha") == head
+                                and row.get("correlation", {}).get("check") == check.id]
+                    for row in matching:
+                        cause = row.get("reason") if isinstance(row.get("reason"), str) else "omitted"
+                        digest = hashlib.sha256(json.dumps({"check": identity, "head": head,
+                            "cause": cause, "conditions": conditions}, sort_keys=True,
+                            default=str).encode()).hexdigest()
+                        key = "verification:" + digest
+                        if self.verification_answers.get(key) != "accept" or row.get("decision_key") != key:
+                            continue
+                        accepted.append({"check": check.id, "command": check.command,
+                            "head_sha": head, "cause": cause, "decision": "accept",
+                            "decision_key": key})
+                if accepted:
+                    self.report.pending_verification = accepted
+                    return None
             return self.stop("verification coverage remains incomplete", stop_reason="verification_unverified")
         rows = journal_events(self.telemetry.path, self.repo_id, task_id=self.task_id,
                               kinds=("decision_asked", "decision_answered"))
