@@ -10,6 +10,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -582,6 +583,29 @@ class ClaudePolicyTests(DispatchTestCase):
                 self.assertEqual({"BASH_DEFAULT_TIMEOUT_MS": "600000",
                                   "BASH_MAX_TIMEOUT_MS": "600000"}, seen["env"])
                 self.assertEqual(not fields, seen["policy"].active)
+
+    def test_the_bash_timeout_follows_the_configured_check_timeouts(self) -> None:
+        # #377: the environment lets the longest configured check finish.
+        cases: list[tuple[dict[str, Any], str]] = [
+            ({"verification_timeout_seconds": 1800}, "1800000"),
+            ({"verification_timeout_seconds": 900,
+              "check_timeouts": (("configured-test", 2400),)}, "2400000"),
+            ({"check_timeouts": (("configured-test", 60),)}, "600000")]
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                seen = {}
+
+                def runner(argv, timeout=None, cwd=None, env=None):
+                    seen["env"] = settings_of(argv)["env"]
+                    return completed()
+
+                result = ex.ClaudeAdapter().dispatch(
+                    CLAUDE, "implement it", cwd=str(self.repo), writes=True,
+                    command_policy=self.policy(test_command="python3 -m unittest", **fields),
+                    runner=runner)
+                self.assertEqual(ex.DispatchOutcome.SUCCEEDED, result.outcome, result.detail)
+                self.assertEqual({"BASH_DEFAULT_TIMEOUT_MS": expected,
+                                  "BASH_MAX_TIMEOUT_MS": expected}, seen["env"])
 
     def test_a_slow_verification_still_yields_a_structured_result(self) -> None:
         # The configured suite outlasts Claude's default foreground timeout:

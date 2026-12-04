@@ -25,7 +25,10 @@ A required check that exceeds its time limit, is denied, or cannot run remains
 `unverified` (`not_verified` as the verification conclusion). Its command, cause,
 limit and available evidence are retained; neither acceptance nor green CI is a
 local pass. A review, rereview or pending-verification stage that exceeds its
-time limit records cause `time_limit` and `limit_seconds` for each required
+time limit records cause `time_limit`, `limit_seconds` (the stage's limit) and
+`check_timeout_seconds` (the check's own command timeout, 600 s unless
+`allowed_commands.timeout_seconds` or `check_timeouts` set another, see
+[Configuration](configuration.md#verification-timeouts)) for each required
 check it left unverified on the HEAD it was checking.
 
 The runtime stops with `HUMAN_INTERVENTION` and asks one check at a time: accept
@@ -219,6 +222,29 @@ Repeated resumes retain the recovered identity and append-only results.
 Completed stage states are retained when the policy and HEAD still match.
 Analysis such as
 #127 can read this metadata without reading prompts.
+
+### Rejected review receipts on resume
+
+A rejected receipt in a trusted change-request comment is never used as review
+evidence. The runtime reports the invalid field, the carrying comment's ID and
+URL, and the receipt's declared attempt ID (or `unknown`). It compares that
+declared ID with the last `review` or `rereview` dispatch recorded in the local
+journal for this change request and current head. A match stops resume with a
+diagnosis; a different ID, or no matching journal dispatch, is reported as a
+warning and the current head is reviewed again. Stop causes remain separate
+entries so a receipt problem and a command refusal can be diagnosed
+independently.
+
+On automatic resume, a rejected receipt from the journaled attempt still stops
+even when the resume point is `review` or `rereview`. A later clean review
+receipt for the same head supersedes an older rejected receipt: the old
+rejection remains a warning, while the clean receipt may be reused. This keeps
+an old malformed comment from forcing another review on every later resume.
+
+To recover from a matching rejected receipt, explicitly request a fresh review
+with `--from review` or `--from rereview`. An explicit request dispatches a new
+attempt without accepting or repairing the rejected receipt; the new attempt
+supersedes the old gate. No journal or result schema change is needed.
 
 The existing verification-only resume path dispatches `cc-verify` in an isolated
 clone of the current HEAD. It selects only pending required checks, groups them

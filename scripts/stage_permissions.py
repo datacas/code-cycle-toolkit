@@ -148,9 +148,13 @@ HOOK_DENIAL_MARKER = "stage policy denied this command"
 #: How Claude Code names a tool an MCP server provides. The stage inherits
 #: these from the host; the toolkit neither hides nor pre-approves them (#486).
 MCP_TOOL_PREFIX = "mcp__"
-#: The fixed Bash timeout of a dispatched Claude `-p` stage, in milliseconds
-#: (10 minutes). Claude Code reads it from the `env` of the dispatch settings.
-CLAUDE_VERIFICATION_TIMEOUT_MS = 600_000
+#: The default command timeout of a configured verification check (10
+#: minutes). `code_cycle.allowed_commands.timeout_seconds` and `check_timeouts`
+#: replace it per project and per check (#377).
+DEFAULT_VERIFICATION_TIMEOUT_SECONDS = 600
+#: The default Bash timeout of a dispatched Claude `-p` stage, in milliseconds.
+#: Claude Code reads it from the `env` of the dispatch settings.
+CLAUDE_VERIFICATION_TIMEOUT_MS = DEFAULT_VERIFICATION_TIMEOUT_SECONDS * 1000
 
 DENY_ADVICE = ("Do not bypass this refusal. The runtime asks this cycle / this repository / "
                "forever / deny for a grantable operation. Record the exact operation in "
@@ -200,6 +204,12 @@ class StagePolicy:
     head_ref: str | None = None
     test_command: str | None = None
     verify_prefixes: tuple[str, ...] = ()
+    #: The command timeout of a configured check, in seconds (#377), and the
+    #: overrides by check ID (`configured-test`, `verify:<prefix>`). They bound
+    #: what the hook requires of an explicit Bash timeout and what the executor
+    #: lets one Bash call run; the defaults are today's fixed 600 s.
+    verification_timeout_seconds: int = DEFAULT_VERIFICATION_TIMEOUT_SECONDS
+    check_timeouts: tuple[tuple[str, int], ...] = ()
     code_host: str | None = "github"
     issue_provider: str | None = "github"
     docker: bool = False
@@ -297,6 +307,27 @@ class StagePolicy:
         commands = (self.test_command,) if self.test_command else ()
         return commands + tuple(self.verify_prefixes)
 
+    def check_timeout_ms(self, check_id: str | None) -> int:
+        """The Bash timeout the check needs: its override, else the project's."""
+        seconds = dict(self.check_timeouts).get(check_id or "", self.verification_timeout_seconds)
+        return int(seconds) * 1000
+
+    def command_timeout_seconds(self, command: str) -> int:
+        """The command timeout, in seconds, of the check `command` runs."""
+        return self.check_timeout_ms(_verification_check_id(command, self)) // 1000
+
+    @property
+    def bash_timeout_ms(self) -> int:
+        """The Bash-call timeout the dispatch environment allows (#377).
+
+        It is the longest of the project's and every check's timeout, so the
+        executor never cuts a configured check short; with no configuration it
+        is the default, as before. The hook still requires only the resolved
+        timeout of the check being run.
+        """
+        return max((self.verification_timeout_seconds, *(seconds for _, seconds in self.check_timeouts)),
+                   default=DEFAULT_VERIFICATION_TIMEOUT_SECONDS) * 1000
+
     @property
     def requires_confined_verification(self) -> bool:
         """A reviewer that may run tests must do so in a confined clone."""
@@ -322,6 +353,8 @@ class StagePolicy:
         if unknown:
             raise PolicyError(f"unknown stage policy keys: {', '.join(unknown)}")
         data["verify_prefixes"] = tuple(data.get("verify_prefixes") or ())
+        data["check_timeouts"] = tuple((str(key), int(seconds))
+                                       for key, seconds in data.get("check_timeouts") or ())
         for key in ("tools", "commands", "integrations", "registry_domains", "sandbox_writable", "credential_reads", "command_permissions", "evidence_paths"):
             data[key] = tuple(data.get(key) or ())
         return cls(**data)
@@ -2046,25 +2079,34 @@ def _unresolved_compose(command: str, policy: StagePolicy, cwd: str | None) -> s
     return None
 
 
-def _is_verification_command(command, policy: StagePolicy) -> bool:
-    """Whether a Bash tool call reliably identifies a configured check."""
+def _verification_check_id(command, policy: StagePolicy) -> str | None:
+    """The configured check a Bash tool call reliably identifies, or None.
+
+    The configured test command is `configured-test`; a configured verification
+    command is `verify:<prefix>` (the IDs `configured_check_id` assigns).
+    """
     if not isinstance(command, str):
-        return False
+        return None
     try:
         words = list(parse_command(command, policy.tmpdir).words)
         if words[:1] == ["rtk"]:
             words = words[2:] if words[1:2] == ["proxy"] else words[1:]
         if not words:
-            return False
+            return None
         if policy.test_command and words == list(parse_command(policy.test_command, None).words):
-            return True
+            return "configured-test"
         for prefix in policy.verify_prefixes:
             prefix_words = list(parse_command(prefix, None).words)
             if words[:len(prefix_words)] == prefix_words:
-                return True
-        return False
+                return f"verify:{prefix}"
+        return None
     except (PolicyError, IndexError):
-        return False
+        return None
+
+
+def _is_verification_command(command, policy: StagePolicy) -> bool:
+    """Whether a Bash tool call reliably identifies a configured check."""
+    return _verification_check_id(command, policy) is not None
 
 
 def check_bash_tool_input(tool_input: dict, policy: StagePolicy, *,
@@ -2074,15 +2116,15 @@ def check_bash_tool_input(tool_input: dict, policy: StagePolicy, *,
     if tool_input.get("run_in_background") is True:
         return Decision(False, "Bash commands must run in the foreground", rule="foreground_policy")
     timeout = tool_input.get("timeout")
-    if (_is_verification_command(command, policy)
-            and isinstance(timeout, int) and not isinstance(timeout, bool)
-            and timeout < CLAUDE_VERIFICATION_TIMEOUT_MS):
-        return Decision(
-            False,
-            "configured verification needs a timeout of at least "
-            f"{CLAUDE_VERIFICATION_TIMEOUT_MS} ms",
-            rule="verification_timeout",
-        )
+    check_id = _verification_check_id(command, policy)
+    if check_id is not None and isinstance(timeout, int) and not isinstance(timeout, bool):
+        needed = policy.check_timeout_ms(check_id)
+        if timeout < needed:
+            return Decision(
+                False,
+                f"configured verification needs a timeout of at least {needed} ms",
+                rule="verification_timeout",
+            )
     if not policy.active:
         return Decision(True, "foreground policy only")
     return check(command, policy, cwd=cwd)
@@ -3783,14 +3825,35 @@ def hook_settings(hook_command: str, *, bash_only: bool = False) -> dict:
     }]}}
 
 
+def _duration_phrase(seconds: int) -> str:
+    """`600` as `10 minutes`; a value that is not a whole number of minutes in seconds."""
+    if seconds % 60:
+        return f"{seconds} seconds"
+    minutes = seconds // 60
+    return f"{minutes} minute" + ("" if minutes == 1 else "s")
+
+
+def _timeout_guidance(policy: StagePolicy) -> str:
+    """What a stage is told about the command timeout of its configured checks (#377)."""
+    default = _duration_phrase(policy.verification_timeout_seconds)
+    if not policy.check_timeouts:
+        return (f"do not set a timeout below {default}; if verification cannot "
+                "finish within that limit")
+    commands = {"configured-test": policy.test_command,
+                **{f"verify:{prefix}": prefix for prefix in policy.verify_prefixes}}
+    named = ", ".join(f"`{commands.get(check_id) or check_id}` {_duration_phrase(seconds)}"
+                      for check_id, seconds in policy.check_timeouts)
+    return (f"do not set a timeout below its check's limit ({named}; every other "
+            f"configured check {default}); if a check cannot finish within its limit")
+
+
 def prompt_note(policy: StagePolicy) -> str:
     """Claude -p guidance; active GitHub policies also explain their command table."""
     foreground = (
         "This is a dispatched Claude `-p` stage. Run every Bash command in "
         "the foreground and wait for it to finish before returning the structured "
         "result. Never use `run_in_background: true`. For a configured "
-        "verification command, do not set a timeout below 10 minutes; if "
-        "verification cannot finish within that limit, return an explicit "
+        f"verification command, {_timeout_guidance(policy)}, return an explicit "
         "`BLOCKED` result with the timeout reason."
     )
     if not policy.active:

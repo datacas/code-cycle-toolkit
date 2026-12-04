@@ -1,8 +1,11 @@
 """Review reuse and CI/manual completion gates."""
 from __future__ import annotations
+import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, ci_gate
+from cycle_journal import events as journal_events
 from review_contract import RUNTIME_PROVENANCE
 
 PENDING_AUDIT = ("receipt recovery has a pending required security audit; "
@@ -111,20 +114,15 @@ class ReviewGate:
                       if isinstance(comment.author, str) else None)
             if author not in trusted:
                 continue
-            # Receipt by receipt (#438): an accumulating comment keeps every
-            # attempt's receipt, and one that fails the contract must not hide
-            # the valid ones next to it. Only a malformed receipt of the gated
-            # attempt, or one that does not say whose it is yet mentions it,
-            # stops the gate; any other is reported and left out.
+            # A rejected receipt is attributed only by comparing its declared
+            # attempt with the runtime journal. Never infer identity from its
+            # raw JSON, which is exactly the untrusted input being rejected.
             found, malformed = self.api.read_stage_evidence(comment.body)
             for problem in malformed:
-                if (problem.attempt_id in attempts
-                        or (problem.attempt_id is None
-                            and any(attempt in problem.raw for attempt in attempts))):
-                    return f"its receipt cannot be read ({problem.reason})"
-                line = (f"warning: ignored a malformed stage receipt of attempt "
-                        f"{problem.attempt_id or '<unknown>'} on change request {number}: "
-                        f"{self.api.readable(problem.reason, 200)}")
+                diagnostic = ReviewGate.rejected_receipt_diagnostic(self, comment, problem)
+                if problem.attempt_id is not None and problem.attempt_id in attempts:
+                    return diagnostic
+                line = "warning: " + diagnostic
                 if all(text != line for _, text in self.report.notes):
                     self.report.note(line)
             receipts.extend(receipt for receipt in found
@@ -141,6 +139,35 @@ class ReviewGate:
         if receipts[-1]["attempt_id"] not in attempts:
             return "another stage published after it"
         return None
+
+    def rejected_receipt_diagnostic(self: Any, comment: Any, problem: Any) -> str:
+        """Render a rejected receipt with provider identity and its declared attempt."""
+        comment_id = comment.id if isinstance(comment.id, str) and comment.id else "unknown"
+        url = comment.url if isinstance(comment.url, str) and comment.url else "unknown"
+        attempt = problem.attempt_id or "unknown"
+        reason = self.api.readable(problem.reason, 200)
+        return (f"rejected receipt: {reason}; comment_id={comment_id}; url={url}; "
+                f"attempt_id={attempt}")
+
+    def gated_review_attempt(self: Any, head: str, number: str) -> set[str]:
+        """Return the last journaled review dispatch for this PR and exact head."""
+        try:
+            rows = journal_events(
+                self.telemetry.path, self.repo_id, task_id=self.task_id,
+                kinds=("stage_result",))
+        except Exception:
+            return set()
+        matches = []
+        for row in rows:
+            if (row.get("change_request_id") != number
+                    or row.get("role") not in {"review", "rereview"}
+                    or not isinstance(row.get("attempt_id"), str)):
+                continue
+            correlation = row.get("correlation")
+            if not isinstance(correlation, dict) or correlation.get("head_sha") != head:
+                continue
+            matches.append(row)
+        return {matches[-1]["attempt_id"]} if matches else set()
 
     def clean_head(self: Any, role: str, reported: Reported) -> tuple[str | None, CycleReport | None]:
         """The head a clean review completed on, once its result and receipt hold."""
@@ -263,9 +290,76 @@ class ReviewGate:
             return None, self.stop(
                 f"change request {number} is {pull.state.lower()}, not open", "BLOCKED")
         self.recorder.review_reused = False
+        gated_attempts = ReviewGate.gated_review_attempt(self, pull.head_sha, number)
+        rejected = []
+        trusted = self.api.trusted_logins(self.trusted_authors)
+        for comment in comments:
+            author = (comment.author.strip().casefold()
+                      if isinstance(comment.author, str) else None)
+            if author not in trusted:
+                continue
+            _, malformed = self.api.read_stage_evidence(comment.body)
+            rejected.extend((comment, problem) for problem in malformed)
+        if rejected:
+            diagnostics = []
+            gated = []
+            last_rejected_index = max(comments.index(comment) for comment, _ in rejected)
+            clean_receipt_after_rejection = False
+            for index, comment in enumerate(comments):
+                if index <= last_rejected_index:
+                    continue
+                author = (comment.author.strip().casefold()
+                          if isinstance(comment.author, str) else None)
+                if author not in trusted:
+                    continue
+                found, _ = self.api.read_stage_evidence(comment.body)
+                if any(receipt["repo"] == self.repo_id
+                       and receipt["change_request_id"] == number
+                       and receipt["stage"] in {"review", "rereview"}
+                       and receipt["head_sha"] == pull.head_sha
+                       and receipt["status"] in self.api.CLEAN_REVIEW_STATUSES
+                       and self.api.receipt_provenance(receipt) == self.api.RUNTIME_PROVENANCE
+                       for receipt in found):
+                    clean_receipt_after_rejection = True
+                    break
+            for comment, problem in rejected:
+                diagnostic = ReviewGate.rejected_receipt_diagnostic(self, comment, problem)
+                if problem.attempt_id is not None and problem.attempt_id in gated_attempts:
+                    gated.append(diagnostic)
+                else:
+                    diagnostics.append(diagnostic)
+            for diagnostic in sorted(set(diagnostics)):
+                line = "warning: " + diagnostic
+                if all(text != line for _, text in self.report.notes):
+                    self.report.note(line)
+            if gated and (self.automatic_resume
+                          or self.start_from not in {"review", "rereview"}):
+                return None, self.stop(
+                    "\n".join(sorted(set(gated))), self.api.UNRESOLVED_END,
+                    stop_reason="no_progress")
+            if gated:
+                for diagnostic in sorted(set(gated)):
+                    line = "warning: " + diagnostic
+                    if all(text != line for _, text in self.report.notes):
+                        self.report.note(line)
+            # A rejected receipt never supplies evidence for reuse. `--from
+            # review|rereview` is the explicit recovery path and dispatches a
+            # fresh attempt, which supersedes the journaled gate.
+            if (diagnostics or gated) and not clean_receipt_after_rejection:
+                return None, None
+        receipt_comments = []
+        for comment in comments:
+            body = comment.body
+            _, malformed = self.api.read_stage_evidence(body)
+            for problem in malformed:
+                marker = re.compile(
+                    r"<!--\s*code-cycle-stage\s+" + re.escape(problem.raw) + r"\s*-->"
+                )
+                body = marker.sub("", body)
+            receipt_comments.append(replace(comment, body=body))
         try:
             receipts = [receipt for receipt in self.api.trusted_receipts(
-                            comments, trusted_authors=self.trusted_authors)
+                            receipt_comments, trusted_authors=self.trusted_authors)
                         if receipt["repo"] == self.repo_id
                         and receipt["change_request_id"] == number]
             published = self.api.recover_comment_history(comments, trusted_authors=self.trusted_authors)

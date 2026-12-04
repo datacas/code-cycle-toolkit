@@ -115,6 +115,8 @@ class VerificationDecisionsTests(unittest.TestCase):
         self.assertEqual((result.result, result.cause), ("unverified", "time_limit"))
         self.assertEqual(result.evidence[0]["command"], self.check.command)
         self.assertEqual(result.evidence[0]["limit_seconds"], 600)
+        # #377: the check's own command timeout is recorded beside the stage limit.
+        self.assertEqual(result.evidence[0]["check_timeout_seconds"], 600)
         self.assertIn("process reaped", result.attempts[0]["evidence"])
         projected = plan_projection(replace(session.execution_plan, verification=session.state.verification_plan))
         record = {"payload": projected, "digest": plan_digest(projected)}
