@@ -132,6 +132,8 @@ class StageDispatch:
             base_ref=base_ref, head_ref=head_ref,
             test_command=self.allowed_test_command,
             verify_prefixes=tuple(self.allowed_verify_commands),
+            verification_timeout_seconds=self.verification_timeout_seconds,
+            check_timeouts=self.check_timeouts,
             code_host=self.policy_host, issue_provider=self.policy_provider,
             # The hook records its denials in the journal of this stage, the
             # next one the recorder numbers (#306).
