@@ -12,11 +12,12 @@ never approves anything. Approval is the caller's, from a clean review *and*
 this result on the same SHA. It never cancels, reruns or edits anything on the
 code host either: it reads.
 
-**Required means declared, or else everything reported.** The required checks
-are the ones the base branch's classic protection and its rulesets declare.
-When they declare none, every check GitHub reports on the SHA is required,
-identified by name and source app. A declared check that has not reported yet
-is pending until the deadline, and missing after it.
+**Required means configured, protected, or else everything reported.** An
+explicit `code_cycle.ci.required_checks` list wins. Otherwise the required
+checks are the ones the base branch's classic protection and its rulesets
+declare. When they declare none, every check GitHub reports on the SHA is
+required, identified by name and source app. A declared check that has not
+reported yet is pending until the deadline, and missing after it.
 
 **Only `success` passes.** `failure`, `cancelled`, `timed_out` and every other
 unsuccessful conclusion fail; `skipped` and `neutral` do not pass either, even
@@ -39,6 +40,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -94,6 +96,10 @@ _ACTIONS_RUN = re.compile(
 
 class CheckReadError(RuntimeError):
     """The code host could not be read, or answered in an unknown shape."""
+
+
+class PlanRestrictedChecks(CheckReadError):
+    """GitHub's plan does not expose branch protection or rulesets."""
 
 
 @dataclass(frozen=True)
@@ -345,8 +351,14 @@ def wait_for_checks(provider: CheckProvider, repo: str, change_request_id: str, 
     pull = read_pull()
     if isinstance(pull, GateResult):
         return pull
+    required_source = None
     try:
         required = tuple(dict.fromkeys(provider.required(repo, pull.base_ref)))
+    except PlanRestrictedChecks:
+        # With no declaration, the exact SHA's check runs become the source.
+        # The normal checks read below remains authoritative and can still fail.
+        required = ()
+        required_source = "check_runs_fallback"
     except CheckReadError as error:
         return unreadable(f"the required checks of {pull.base_ref} could not be read: {error}",
                           pr_head_sha=pull.head_sha)
@@ -366,6 +378,8 @@ def wait_for_checks(provider: CheckProvider, repo: str, change_request_id: str, 
             first_seen = keys
         late = tuple(f"{name} ({source})" for name, source in sorted(keys - first_seen))
         buckets = evaluate(checks, required)
+        if required_source is not None:
+            buckets.source = required_source
         now = clock()
         common = {"polls": polls, "waited_seconds": elapsed(), "pr_head_sha": sha, "late": late}
         status = None
@@ -402,10 +416,12 @@ class GitHubChecks:
     """
 
     def __init__(self, cwd: str | None = None, *, run=subprocess.run,
-                 timeout: float = 30) -> None:
+                 timeout: float = 30,
+                 required_checks: tuple[RequiredCheck, ...] = ()) -> None:
         self.cwd = cwd
         self.run = run
         self.timeout = timeout
+        self.required_checks = tuple(required_checks)
 
     def _api(self, path: str, *, paginate: bool = False):
         command = ["gh", "api"]
@@ -418,6 +434,11 @@ class GitHubChecks:
         except (OSError, subprocess.SubprocessError) as error:
             raise CheckReadError("GitHub tooling unavailable or timed out") from error
         if done.returncode:
+            message = f"{done.stdout}\n{done.stderr}".lower()
+            if ("http 403" in message
+                    and "upgrade to github pro or make this repository public" in message):
+                raise PlanRestrictedChecks(
+                    "GitHub plan does not expose branch protection or rulesets")
             raise CheckReadError(f"gh api exited {done.returncode}")
         try:
             return json.loads(done.stdout)
@@ -454,6 +475,8 @@ class GitHubChecks:
                          mergeable=mergeable, mergeable_state=mergeable_state)
 
     def required(self, repo: str, base_ref: str) -> tuple[RequiredCheck, ...]:
+        if self.required_checks:
+            return self.required_checks
         branch = quote(base_ref, safe="")
         found: list[RequiredCheck] = []
         data = self._api(f"repos/{repo}/branches/{branch}")
@@ -554,6 +577,27 @@ class GitHubChecks:
         return tuple(found)
 
 
+def configured_required_checks(cwd: str | Path = ".", config_path: str | Path | None = None
+                               ) -> tuple[RequiredCheck, ...]:
+    """Read required checks from the target repository's Code Cycle config."""
+    path = Path(config_path) if config_path is not None else Path(cwd) / ".code-cycle.yml"
+    if not path.exists():
+        if config_path is not None:
+            raise ValueError(f"configuration file does not exist: {path}")
+        return ()
+
+    # Keep the gate usable without loading the cycle driver when no config exists.
+    try:
+        import run_cycle
+    except ImportError as error:
+        raise ValueError(f"cannot load CI configuration {path}: {error}") from error
+    try:
+        config = run_cycle.load_config(path)
+        return run_cycle.ci_required_checks_of(config)
+    except run_cycle.CycleDriverError as error:
+        raise ValueError(f"cannot load CI configuration {path}: {error}") from error
+
+
 def main(argv: list[str] | None = None) -> int:
     apply_gh_environment_defaults()
     parser = argparse.ArgumentParser(
@@ -563,6 +607,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True, help="owner/name on GitHub")
     parser.add_argument("--pr", required=True, help="pull request number")
     parser.add_argument("--sha", required=True, help="the reviewed head, a full SHA")
+    parser.add_argument("--cwd", default=".", help="target repository root (default: current directory)")
+    parser.add_argument("--config", help="Code Cycle config file (default: <cwd>/.code-cycle.yml)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                         help=f"seconds to wait at most (default {DEFAULT_TIMEOUT})")
     parser.add_argument("--poll-interval", type=int, default=DEFAULT_POLL_INTERVAL,
@@ -580,7 +626,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--timeout must be between 1 and {MAX_TIMEOUT} seconds")
     if args.poll_interval < 1:
         parser.error("--poll-interval must be at least 1 second")
-    result = wait_for_checks(GitHubChecks(), args.repo, args.pr.lstrip("#"), args.sha,
+    try:
+        required_checks = configured_required_checks(args.cwd, args.config)
+    except ValueError as error:
+        parser.error(str(error))
+    result = wait_for_checks(GitHubChecks(args.cwd, required_checks=required_checks),
+                             args.repo, args.pr.lstrip("#"), args.sha,
                              timeout=args.timeout, poll_interval=args.poll_interval,
                              once=args.once)
     print(json.dumps(result.to_json(), indent=2))

@@ -237,6 +237,7 @@ def main(api: Any, argv: list[str] | None = None) -> int:
             )
         ci_policy = api.ci_policy_of(config, args.ci_policy)
         ci_timeout = api.ci_timeout_of(config, args.ci_timeout)
+        ci_required_checks = api.ci_required_checks_of(config)
         # Refused here, where a person is reading, when the checks cannot fit
         # the stage deadline of this run (#377).
         verification_timeout, check_timeouts = api.verification_timeouts_of(config, args.timeout)
@@ -364,6 +365,7 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                 base_branch=api.base_branch_of(config, args.cwd),
                 ci_policy=ci_policy,
                 ci_timeout=ci_timeout,
+                ci_required_checks=ci_required_checks,
                 repair_approval=args.repair_approval,
                 verification_answers=dict(value.rsplit("=", 1) for value in args.verification_answer),
                 consent=consent,

@@ -190,7 +190,7 @@ DRIVER_KEYS = frozenset({"repository", "profiles", "routing", "issue_review",
                          "docker", "user_choices", "execution"})
 
 #: The keys under `code_cycle.ci` (#228), all read by this driver.
-CI_KEYS = frozenset({"policy", "timeout"})
+CI_KEYS = frozenset({"policy", "timeout", "required_checks"})
 DEFAULT_CI_POLICY = "strict"
 
 #: The keys under `code_cycle` that belong to a skill or another module. They
@@ -530,6 +530,7 @@ def load_config(path: Path) -> dict:
     try:
         ci_policy_of(config)
         ci_timeout_of(config)
+        ci_required_checks_of(config)
     except CycleDriverError as error:
         raise CycleDriverError(f"{path}: {error}") from error
 
@@ -766,6 +767,31 @@ def ci_timeout_of(config: dict, override: int | None = None) -> int:
             "code_cycle.ci.timeout must be a whole number of seconds between 1 "
             f"and {ci_gate.MAX_TIMEOUT}")
     return value
+
+
+def ci_required_checks_of(config: dict) -> tuple[ci_gate.RequiredCheck, ...]:
+    """Return explicitly configured required check names and optional app IDs."""
+    value = _ci_section(config).get("required_checks")
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise CycleDriverError("code_cycle.ci.required_checks must be a list")
+    checks = []
+    for index, item in enumerate(value):
+        name, app_id = None, None
+        if isinstance(item, str):
+            name = item
+        elif isinstance(item, dict) and set(item) <= {"name", "app"}:
+            name, app_id = item.get("name"), item.get("app")
+        if not isinstance(name, str) or not name.strip():
+            raise CycleDriverError(
+                f"code_cycle.ci.required_checks[{index}] must name a non-empty check")
+        if (app_id is not None
+                and (isinstance(app_id, bool) or not isinstance(app_id, int) or app_id < 0)):
+            raise CycleDriverError(
+                f"code_cycle.ci.required_checks[{index}].app must be a non-negative app ID")
+        checks.append(ci_gate.RequiredCheck(name, app_id))
+    return tuple(dict.fromkeys(checks))
 
 
 def check_ci_policy(ci_policy: str, code_host: str | None) -> None:
@@ -2492,6 +2518,7 @@ def run_cycle(
     history_remote: HistoryRemote | None = None,
     ci_policy: str = DEFAULT_CI_POLICY,
     ci_timeout: int = ci_gate.DEFAULT_TIMEOUT,
+    ci_required_checks: tuple[ci_gate.RequiredCheck, ...] = (),
     consent: ConsentBroker | None = None,
     ci_checks: ci_gate.CheckProvider | None = None,
     ci_poll_interval: float = ci_gate.DEFAULT_POLL_INTERVAL,

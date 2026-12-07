@@ -97,6 +97,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         self.history_remote = options["history_remote"]
         self.ci_policy = options["ci_policy"]
         self.ci_timeout = options["ci_timeout"]
+        self.ci_required_checks = options.get("ci_required_checks", ())
         self.consent = options["consent"]
         self.ci_checks = options["ci_checks"]
         self.ci_poll_interval = options["ci_poll_interval"]
@@ -230,7 +231,9 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         elif self.start_from == "implement":
             self.issue_review_fields["issue_review"] = self.api.issue_review_decision(
                 self.issue_review, self.signals)
-        self.checks_provider = self.ci_checks if self.ci_checks is not None else self.api.ci_gate.GitHubChecks(self.cwd)
+        self.checks_provider = (self.ci_checks if self.ci_checks is not None else
+                                self.api.ci_gate.GitHubChecks(
+                                    self.cwd, required_checks=self.ci_required_checks))
         self.initialize_plan(options.get("execution_plan"), options.get("security_rule"))
 
     def progress_stage_started(self, role, decision) -> None:

@@ -346,7 +346,7 @@ FIELD_SPECS: dict[str, tuple[str, frozenset | None]] = {
     "ci_status": ("token", CI_STATUSES),
     "ci_mode": ("token", frozenset({"wait", "once"})),
     "ci_head_sha": ("identifier", None),
-    "ci_required_source": ("token", frozenset({"declared", "reported"})),
+    "ci_required_source": ("token", frozenset({"declared", "reported", "check_runs_fallback"})),
     "ci_polls": ("count", None),
     "ci_wait_ms": ("count", None),
     "final_ci_status": ("token", CI_STATUSES),

@@ -1235,6 +1235,22 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(("strict", gate.DEFAULT_TIMEOUT),
                          (rc.ci_policy_of({}), rc.ci_timeout_of({})))
 
+    def test_required_checks_accept_names_and_optional_app_ids(self) -> None:
+        config = rc.load_config(self.write(
+            "code_cycle:\n  ci:\n    required_checks:\n"
+            "      - build\n      - name: lint\n        app: 15368\n"))
+
+        self.assertEqual((gate.RequiredCheck("build"), gate.RequiredCheck("lint", 15368)),
+                         rc.ci_required_checks_of(config))
+
+    def test_required_checks_reject_malformed_declarations(self) -> None:
+        for value in ("build", "- 12", "- name: ''", "- name: build\n  app: true",
+                      "- name: build\n  unknown: value"):
+            with self.subTest(value=value):
+                with self.assertRaises(rc.CycleDriverError):
+                    rc.load_config(self.write("code_cycle:\n  ci:\n    required_checks:\n"
+                                              f"      {value.replace(chr(10), chr(10) + '      ')}\n"))
+
     def test_a_ci_block_nobody_declared_is_refused_by_name(self) -> None:
         for text, fragment in (
                 ("code_cycle:\n  ci:\n    polcy: parallel\n", "unknown key under code_cycle.ci"),
@@ -1253,7 +1269,8 @@ class ConfigurationTests(unittest.TestCase):
         root = Path(directory.name)
         (root / ".code-cycle.yml").write_text(
             "code_cycle:\n  code_host: github\n  ci:\n    policy: parallel\n"
-            "    timeout: 600\n", encoding="utf-8")
+            "    timeout: 600\n    required_checks:\n      - build\n"
+            "      - name: lint\n        app: 15368\n", encoding="utf-8")
         cases = (([], ("parallel", 600)),
                  (["--ci-policy", "strict", "--ci-timeout", "60"], ("strict", 60)))
         for extra, expected in cases:
@@ -1270,6 +1287,8 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(0, code)
                 kwargs = run.call_args.kwargs
                 self.assertEqual(expected, (kwargs["ci_policy"], kwargs["ci_timeout"]))
+                self.assertEqual((gate.RequiredCheck("build"), gate.RequiredCheck("lint", 15368)),
+                                 kwargs["ci_required_checks"])
 
     def test_main_refuses_parallel_on_another_code_host(self) -> None:
         directory = tempfile.TemporaryDirectory()

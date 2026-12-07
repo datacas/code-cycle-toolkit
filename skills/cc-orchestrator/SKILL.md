@@ -642,7 +642,7 @@ Under `parallel`:
   nothing published after it; otherwise stop with `BLOCKED`;
 - then run the CI gate once, for that SHA, and dispatch nothing until it
   returns: `python3 <ci_gate.py> --repo <owner/name> --pr <number> --sha
-  <reviewed_head_sha> --timeout <code_cycle.ci.timeout, else 900>`. Never poll
+  <reviewed_head_sha> --cwd <repository> --timeout <code_cycle.ci.timeout, else 900>`. Never poll
   the checks yourself, never let a worker wait for them, never cancel or rerun
   a check, and never review the same SHA again because a check changed state;
 - act on the `status` of the JSON it prints:

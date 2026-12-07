@@ -514,7 +514,7 @@ verdict carries its status, which may be `REVIEW_PASSED_AWAITING_CI`, and its
 | `ci_status` | `CI_PASSED`, `CI_FAILED`, `CI_SKIPPED`, `CI_TIMEOUT`, `CI_PENDING` (a single read only), `NO_CI_CHECKS_FOUND`, `CI_UNREADABLE`, `CI_HEAD_MOVED` |
 | `ci_mode` | `wait`, the gate's one bounded wait after a clean review, or `once`, the single read before a resolution that follows `CHANGES_REQUESTED` |
 | `ci_head_sha` | the SHA whose checks were read |
-| `ci_required_source` | `declared` by protection or rulesets, or `reported` when none were declared |
+| `ci_required_source` | `declared` by configuration, protection or rulesets; `reported` when none were declared; `check_runs_fallback` when a plan-level 403 prevents protection/ruleset reads |
 | `checks_passed` … `checks_missing`, `checks_late` | counts per state, and checks first reported while the gate waited |
 | `ci_polls`, `ci_wait_ms` | reads made, and wall time the gate waited with no stage running |
 

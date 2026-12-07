@@ -76,6 +76,10 @@ code_cycle:
   ci:
     policy: strict                  # strict | parallel (GitHub only); --ci-policy overrides
     timeout: 900                    # seconds the parallel CI gate waits for one SHA
+    # required_checks:               # optional names; an app ID can disambiguate a check
+    #   - build
+    #   - name: integration
+    #     app: 15368
   docker:
     host_socket_access: false       # true grants docker_host without asking (see routing.md)
   execution:                        # how deep the cycle goes; not model routing
@@ -123,6 +127,7 @@ All keys live under `code_cycle`. `run_cycle.py` **refuses any key not in this t
 | `allowed_commands.check_timeouts` | mapping from a check to its timeout, same value rule. A key is `configured-test`, the exact `test` command, `verify:<entry>` or the exact `verify` entry; any other key is refused | unset: every check uses `timeout_seconds` | same as `timeout_seconds` |
 | `ci.policy` | `strict` · `parallel` | `strict` | `run_cycle.py`, both orchestrators |
 | `ci.timeout` | whole seconds, 1 to 86400 | `900` | `run_cycle.py` and the orchestrators' `ci_gate.py` call, under `parallel` |
+| `ci.required_checks` | optional list of check names (`string` or `{name, app}` with a non-negative GitHub app ID) | unset: read branch protection/rulesets; if a GitHub plan blocks those reads, use the exact SHA's reported check runs | `run_cycle.py`, `ci_gate.py` and the parallel orchestrators |
 | `docker.host_socket_access` | boolean | `false`: a stage that needs Docker asks first. `true` authorizes the `docker_host` grant in advance for both of its scopes. On Linux both native sandboxes open every reachable Unix socket; the grant also allows persistent writes to the resolved `DOCKER_CONFIG` directory (`~/.docker` by default), which can hold contexts, plugins and credential-helper settings. A path equal to or containing the user's home directory is refused. Claude's command hook still limits Docker to the listed Compose commands. A runtime `docker build` probe checks socket access and Buildx state writes inside the selected sandbox before Docker-dependent checks run | `run_cycle.py` (sensitive grants) |
 | `issue_review.mode` | `auto` · `off` | `auto` | `run_cycle.py`, both orchestrators |
 | `execution.profile` | `prototype` · `standard` · `full` · `hotfix` · `custom` | `standard` | `run_cycle.py`; see [Execution profiles](#execution-profiles) |
@@ -282,6 +287,14 @@ code_cycle:
 ```
 
 `--ci-policy strict|parallel` overrides the file for one `run_cycle.py` run, and `ci_policy=strict|parallel` for one orchestrator invocation; `--ci-timeout` overrides `ci.timeout`. `parallel` reads GitHub checks and rulesets, so it is refused for another `code_host`, which keeps `strict`. See [Review lifecycle → CI policy](review-cycle.md#ci-policy).
+
+`ci.required_checks` declares the checks the gate must pass in both
+`run_cycle.py` and the standalone `ci_gate.py` used by the orchestrators.
+Entries may be
+plain names or mappings with `name` and an optional GitHub app ID in `app`.
+When unset, the gate reads branch protection and rulesets. A plan-level 403
+from those endpoints falls back to check runs reported for the exact reviewed
+SHA; other read failures remain `CI_UNREADABLE`.
 
 ### Review
 
@@ -475,7 +488,7 @@ Machine-readable tokens never translate: `REV-xxx`, severities, statuses, dispos
 
 ### `ci_gate.py` (used by both orchestrators under `parallel`)
 
-`--repo owner/name` · `--pr <number>` · `--sha <full head SHA>` (all required) · `--timeout` (default 900 seconds) · `--poll-interval` (default 30 seconds) · `--once` (read the checks once, never wait). It prints the gate's JSON result and exits `0` only on `CI_PASSED`. It only reads the code host. See [Review lifecycle → CI policy](review-cycle.md#ci-policy).
+`--repo owner/name` · `--pr <number>` · `--sha <full head SHA>` (all required) · `--cwd <repository root>` (default current directory) · `--config <path>` (default `<cwd>/.code-cycle.yml`) · `--timeout` (default 900 seconds) · `--poll-interval` (default 30 seconds) · `--once` (read the checks once, never wait). It reads `ci.required_checks` from the target repository config before querying protection endpoints. It prints the gate's JSON result and exits `0` only on `CI_PASSED`. It only reads the code host. See [Review lifecycle → CI policy](review-cycle.md#ci-policy).
 
 ### `stats.py` (used by `cc-stats`)
 

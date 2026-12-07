@@ -7,6 +7,7 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -54,7 +55,8 @@ class FakeCI:
         self.mergeable_state = mergeable_state
         self.pulls = 0
         self.check_reads = 0
-        self.failure: dict[str, str] = {}
+        self.protection_reads = 0
+        self.failure: dict[str, object] = {}
 
     def pull(self, repo, change_request_id):
         self.pulls += 1
@@ -66,8 +68,14 @@ class FakeCI:
                               self.mergeable, self.mergeable_state)
 
     def required(self, repo, base_ref):
+        if self.required_checks:
+            return self.required_checks
+        self.protection_reads += 1
         if "required" in self.failure:
-            raise gate.CheckReadError(self.failure["required"])
+            failure = self.failure["required"]
+            if isinstance(failure, BaseException):
+                raise failure
+            raise gate.CheckReadError(str(failure))
         return self.required_checks
 
     def checks(self, repo, sha):
@@ -319,6 +327,75 @@ class HeadAndReadTests(unittest.TestCase):
                           "missing": 0, "late": 0}, data["counts"])
         self.assertEqual(gate.CI_FAILED, data["status"])
         self.assertEqual(SHA, data["head_sha"])
+
+
+class PlanRestrictionFallbackTests(unittest.TestCase):
+    def test_required_check_sources_cover_protected_declared_and_plan_fallback_cases(self) -> None:
+        configured = (gate.RequiredCheck("build"),)
+        cases = (
+            ("protected repo", FakeCI([(run("build"),)], required=configured),
+             False, gate.CI_PASSED, "declared", 0),
+            ("403 with declaration", FakeCI([(run("build"),)], required=configured),
+             True, gate.CI_PASSED, "declared", 0),
+            ("403 without declaration", FakeCI([(run("build"),)]),
+             True, gate.CI_PASSED, "check_runs_fallback", 1),
+            ("403 with no check runs", FakeCI([()]),
+             True, gate.CI_PENDING, "check_runs_fallback", 1),
+        )
+        for label, ci, denied, expected, source, protection_reads in cases:
+            with self.subTest(case=label):
+                if denied:
+                    ci.failure["required"] = gate.PlanRestrictedChecks("plan feature unavailable")
+                result = wait(ci, once=True)
+                self.assertEqual(expected, result.status)
+                self.assertEqual(source, result.required_source)
+                self.assertEqual(protection_reads, ci.protection_reads)
+
+
+    def test_gate_cli_passes_target_repository_checks_to_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / ".code-cycle.yml"
+            config.write_text(
+                "code_cycle:\n  ci:\n    required_checks:\n"
+                "      - build\n      - name: lint\n        app: 15368\n",
+                encoding="utf-8")
+            required = (gate.RequiredCheck("build"), gate.RequiredCheck("lint", 15368))
+            result = gate.GateResult(status=gate.CI_PASSED, head_sha=SHA,
+                                     required_source="declared")
+            with mock.patch.object(gate, "apply_gh_environment_defaults"), \
+                    mock.patch.object(gate, "wait_for_checks", return_value=result) as wait_checks, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, gate.main([
+                    "--repo", "owner/api", "--pr", "4", "--sha", SHA,
+                    "--cwd", directory, "--once",
+                ]))
+
+            provider = wait_checks.call_args.args[0]
+            self.assertEqual(required, provider.required_checks)
+            self.assertEqual(directory, provider.cwd)
+
+
+    def test_configured_checks_bypass_unavailable_protection_apis(self) -> None:
+        required = (gate.RequiredCheck("build", 15368),)
+        provider = gate.GitHubChecks(run=mock.Mock(), required_checks=required)
+
+        self.assertEqual(required, provider.required("owner/api", "main"))
+        provider.run.assert_not_called()
+
+
+    def test_a_plan_403_is_classified_but_other_read_errors_are_not(self) -> None:
+        forbidden = subprocess.CompletedProcess(
+            [], 1, stdout="", stderr=("gh: Upgrade to GitHub Pro or make this repository "
+                                     "public to enable this feature. (HTTP 403)"))
+        provider = gate.GitHubChecks(run=lambda *args, **kwargs: forbidden)
+        with self.assertRaises(gate.PlanRestrictedChecks):
+            provider.required("owner/api", "main")
+
+        other = subprocess.CompletedProcess([], 1, stdout="", stderr="HTTP 403: Resource not accessible")
+        provider = gate.GitHubChecks(run=lambda *args, **kwargs: other)
+        with self.assertRaises(gate.CheckReadError) as raised:
+            provider.required("owner/api", "main")
+        self.assertNotIsInstance(raised.exception, gate.PlanRestrictedChecks)
 
 
 def completed(stdout) -> subprocess.CompletedProcess:
