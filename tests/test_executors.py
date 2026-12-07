@@ -3093,6 +3093,36 @@ class ModelVerificationTests(unittest.TestCase):
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_runtime_retries_and_manual_review_allocate_distinct_run_ids(self) -> None:
+        import review_contract as contract
+
+        target_probe = probe(ex.Availability.READY, ceiling=ex.Availability.READY)
+        adapter = FakeAdapter(target_probe)
+        adapter.enforces_read_only = True
+        registry = ex.Registry([adapter])
+        ids = []
+        for role in ("review", "review", "rereview"):
+            route = router.route(role, router.TaskSignals(), {"codex": ex.Availability.READY})
+            result = ex.dispatch(route, role, registry, review_run=True,
+                                 dispatch_attempt_id="attempt-test")
+            self.assertEqual(ex.DispatchOutcome.SUCCEEDED, result.outcome, result.detail)
+            allocation = adapter.dispatched[-1][1].partition("Runtime review_run_id: ")[2]
+            run_id = allocation.partition(".")[0]
+            self.assertRegex(run_id, r"^CCR-[0-9a-f]{32}$")
+            ids.append(run_id)
+
+        helper = Path(ex.__file__).with_name("review_run_id.py")
+        manual_id = subprocess.check_output([sys.executable, str(helper)], text=True).strip()
+        self.assertRegex(manual_id, r"^CCR-[0-9a-f]{32}$")
+        self.assertEqual(4, len({*ids, manual_id}))
+        blocked = contract.ProviderComment(
+            "reviewer", f"#### [{ids[0]}] · reviewer · openai/test→? · high · schema:2\nBLOCKED")
+        manual = contract.ProviderComment(
+            "reviewer", f"#### [{manual_id}] · manual · openai/test→? · high · schema:2")
+        history = contract.recover_comment_history(
+            [blocked, manual], trusted_authors=["reviewer"])
+        self.assertEqual([ids[0], manual_id], [run.id for run in history.review_runs])
+
     def test_route_then_dispatch_reaches_the_chosen_target(self) -> None:
         adapter = FakeAdapter(probe(ex.Availability.READY, ceiling=ex.Availability.READY))
         registry = ex.Registry([adapter])

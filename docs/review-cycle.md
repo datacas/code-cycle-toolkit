@@ -376,6 +376,28 @@ unavailable value. `model_resolved` remains `?` without an executor receipt.
 
 A skill that republishes a comment keeps every run line it didn't write.
 
+### Review-run identifiers
+
+Each initial review or rereview execution gets its own `CCR-` identifier
+within the repository and change request, including reviews that publish a
+`BLOCKED` result. The runtime allocates it before starting the reviewer.
+Manual reviewers run the installed `review_run_id.py` helper once per
+execution. Both use a UUIDv4 rendered as 32 hexadecimal characters after the
+prefix. Independent processes can allocate concurrently using operating-system
+randomness, without sharing a counter, database, or view of the latest comment.
+
+Keep the ID for the entire execution, including publication retries for that
+execution. A fresh dispatch after a block or resume gets a fresh ID. Recovery
+that reuses a completed publication keeps the ID in that publication. Missing
+or stale local history does not affect allocation. Published comments remain
+the source for recovering earlier runs and finding attribution.
+
+Historical IDs remain readable. Recovery keeps distinct publications that
+reuse a label when the comment identifies its own review, such as a standalone
+review line or a leading review line backed by a review receipt. It reports the
+duplicate label and leaves earlier finding attribution and published comments
+intact. Comments can still quote earlier run lines as part of their history.
+
 ## Finding fields
 
 | Field | Values | Answers |

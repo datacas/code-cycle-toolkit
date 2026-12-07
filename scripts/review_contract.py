@@ -751,8 +751,14 @@ def recover_comment_history(
                 f"comment {number} from {comment.author!r} skipped: {error}"
             )
             continue
-        for run in record.runs:
-            if run.id not in runs:
+        current = _current_review(
+            [(run.id, run.kind) for run in record.runs],
+            [receipt["stage"] for receipt in read_stage_evidence(comment.body)[0]])
+        if current in runs:
+            recovered.recovery_notes.append(
+                f"comment {comment.id or number} published duplicate review run {current}")
+        for position, run in enumerate(record.runs):
+            if run.id not in runs or (position == 0 and run.id == current):
                 recovered.runs.append(run)
                 runs.add(run.id)
         in_comment: dict[str, Finding] = {}
@@ -889,8 +895,9 @@ def comment_runs(records: Iterable[ReviewRecord]) -> list[RunStatuses]:
     time in the sequence:
 
     - new lines all of one kind start a new run of that kind;
-    - no new line, but at least one known line, continues the current run, and
-      its headers override that run's earlier positions;
+    - a repeated standalone review line is another review publication;
+    - other comments with only known lines continue the current run, and
+      their headers override that run's earlier positions;
     - new lines of both kinds, or no run line at all, cannot be placed and are
       left out.
 
@@ -913,8 +920,8 @@ def _place_record(
 
 
 def _place_runs(
-    run_kinds: list[tuple[str, str]], statuses: dict[str, str],
-    runs: list[RunStatuses], seen: set[str],
+    run_kinds: list[tuple[str, str]], statuses: dict[str, str], runs: list[RunStatuses],
+    seen: set[str], *, stages: Iterable[str] = (),
 ) -> bool:
     """Fold one comment's run lines and statuses into `runs`."""
     new = [kind for run_id, kind in run_kinds if run_id not in seen]
@@ -923,13 +930,30 @@ def _place_runs(
     statuses = dict(statuses)
     if kinds == {"triage"}:
         runs.append(RunStatuses(RESOLUTION_RUN, statuses))
-    elif kinds == {"review"}:
+    elif kinds == {"review"} or (not kinds and _current_review(run_kinds, stages)):
         runs.append(RunStatuses(REVIEW_RUN, statuses))
     elif not kinds and run_kinds and runs:
         runs[-1].statuses.update(statuses)
     else:
         return False
     return True
+
+
+def _current_review(run_kinds: list[tuple[str, str]], stages: Iterable[str]) -> str | None:
+    """Identify a review's own line apart from republished headers.
+
+    Standalone review comments predate receipts. In a round delta the current
+    line leads. A generated ID or an unambiguous review receipt distinguishes
+    that line from the older cumulative summaries that had no leading owner.
+    """
+    if not run_kinds:
+        return None
+    run_id, kind = run_kinds[0]
+    if kind == "review" and (len(run_kinds) == 1
+                             or re.fullmatch(r"CCR-[0-9a-f]{32}", run_id)
+                             or tuple(stages) in {("review",), ("rereview",)}):
+        return run_id
+    return None
 
 
 @dataclass(frozen=True)
@@ -1004,7 +1028,8 @@ def fold_history(entries: Iterable[HistoryEntry]) -> list[RunStatuses]:
         if not entry.runs:
             continue
         statuses = {finding.id: finding.status for finding in entry.findings}
-        if not _place_runs(list(entry.runs), statuses, runs, seen):
+        if not _place_runs(list(entry.runs), statuses, runs, seen,
+                           stages=(receipt[1] for receipt in entry.receipts)):
             who = (f"trusted author {entry.author!r}" if entry.author
                    else "a trusted author")
             raise ContractError(

@@ -59,6 +59,7 @@ except ModuleNotFoundError:
     from .gh_environment import gh_environment
 import dependency_setup
 import native_prerequisites as native
+from review_run_id import new_review_run_id
 from router import Availability, RoutingDecision, RoutingMode, Target
 from stage_permissions import StagePolicy
 from usage import normalize_executor_output
@@ -4006,6 +4007,7 @@ def dispatch(
     *,
     policy: ReadinessPolicy | None = None,
     probes: dict[str, ProbeResult] | None = None,
+    review_run: bool = False,
     clock=time.monotonic,
     **kw,
 ) -> DispatchResult:
@@ -4237,6 +4239,11 @@ def dispatch(
         if cwd is not None:
             call_kw["cwd"] = cwd
         attempt_id = on_dispatch_attempt() if on_dispatch_attempt is not None else dispatch_attempt_id
+        if review_run:
+            prompt += (
+                f"\n\nRuntime review_run_id: {new_review_run_id()}. Use this identifier "
+                "in the current review run line and structured result, including when BLOCKED."
+            )
         if attempt_id is not None and any(skill in prompt for skill in (
                 "cc-implement-issue", "cc-initial-review", "cc-resolve-comments", "cc-rereview")):
             prompt += (
