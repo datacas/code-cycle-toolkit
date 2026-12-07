@@ -96,6 +96,10 @@ class CheckReadError(RuntimeError):
     """The code host could not be read, or answered in an unknown shape."""
 
 
+class PlanRestrictedChecks(CheckReadError):
+    """GitHub's plan does not expose branch protection or rulesets."""
+
+
 @dataclass(frozen=True)
 class RequiredCheck:
     """One check the base branch requires. `app_id` None accepts any source."""
@@ -345,8 +349,14 @@ def wait_for_checks(provider: CheckProvider, repo: str, change_request_id: str, 
     pull = read_pull()
     if isinstance(pull, GateResult):
         return pull
+    required_source = None
     try:
         required = tuple(dict.fromkeys(provider.required(repo, pull.base_ref)))
+    except PlanRestrictedChecks:
+        # With no declaration, the exact SHA's check runs become the source.
+        # The normal checks read below remains authoritative and can still fail.
+        required = ()
+        required_source = "check_runs_fallback"
     except CheckReadError as error:
         return unreadable(f"the required checks of {pull.base_ref} could not be read: {error}",
                           pr_head_sha=pull.head_sha)
@@ -366,6 +376,8 @@ def wait_for_checks(provider: CheckProvider, repo: str, change_request_id: str, 
             first_seen = keys
         late = tuple(f"{name} ({source})" for name, source in sorted(keys - first_seen))
         buckets = evaluate(checks, required)
+        if required_source is not None:
+            buckets.source = required_source
         now = clock()
         common = {"polls": polls, "waited_seconds": elapsed(), "pr_head_sha": sha, "late": late}
         status = None
@@ -402,10 +414,12 @@ class GitHubChecks:
     """
 
     def __init__(self, cwd: str | None = None, *, run=subprocess.run,
-                 timeout: float = 30) -> None:
+                 timeout: float = 30,
+                 required_checks: tuple[RequiredCheck, ...] = ()) -> None:
         self.cwd = cwd
         self.run = run
         self.timeout = timeout
+        self.required_checks = tuple(required_checks)
 
     def _api(self, path: str, *, paginate: bool = False):
         command = ["gh", "api"]
@@ -418,6 +432,11 @@ class GitHubChecks:
         except (OSError, subprocess.SubprocessError) as error:
             raise CheckReadError("GitHub tooling unavailable or timed out") from error
         if done.returncode:
+            message = f"{done.stdout}\n{done.stderr}".lower()
+            if ("http 403" in message
+                    and "upgrade to github pro or make this repository public" in message):
+                raise PlanRestrictedChecks(
+                    "GitHub plan does not expose branch protection or rulesets")
             raise CheckReadError(f"gh api exited {done.returncode}")
         try:
             return json.loads(done.stdout)
@@ -454,6 +473,8 @@ class GitHubChecks:
                          mergeable=mergeable, mergeable_state=mergeable_state)
 
     def required(self, repo: str, base_ref: str) -> tuple[RequiredCheck, ...]:
+        if self.required_checks:
+            return self.required_checks
         branch = quote(base_ref, safe="")
         found: list[RequiredCheck] = []
         data = self._api(f"repos/{repo}/branches/{branch}")
