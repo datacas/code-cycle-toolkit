@@ -518,15 +518,25 @@ intermediate reviews.
 
 ## Workflow
 
+Use the supplied `Runtime review_run_id` for the current review, including a
+`BLOCKED` result. When the runtime supplies no ID, run
+`python3 <runtime-dir>/review_run_id.py` once. The runtime directory is
+`.code-cycle/runtime` in the project or `~/.code-cycle/runtime` for a global
+install. For a skill-only installation, the equivalent is
+`python3 -c 'from uuid import uuid4; print("CCR-" + uuid4().hex)'`.
+Keep that ID throughout this execution and allocate a fresh one for a new
+execution, including a retry or resume that starts a fresh review. Use the same
+ID in the latest run line and the structured result. Preserve earlier
+published lines verbatim. Published `BLOCKED` runs remain in history.
+
 For a fix delta saved during a native parallel cycle, use the fixed path
 `$TMPDIR/delta.diff`; Claude may resolve it as
 `$TMPDIR/claude-<uid>/delta.diff`. Keep the file in one of these paths so the
 review permission rules can read it.
 
 1. Identify change-request metadata, current head and base, draft state,
-   labels, linked work item, and check rollup. Open a review run: mint a new
-   `CCR-xxx` identifier for this execution, distinct from the one the initial
-   review and every earlier rereview used, and record the profile, the requested
+   labels, linked work item, and check rollup. Open a review run with its
+   allocated identifier and record the profile, the requested
    model, the model the host reports as resolved, and the effort.
 2. Read the repository's own instructions when they exist, the relevant
    documentation, previous review comments, review threads, structured prior

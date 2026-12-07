@@ -48,6 +48,7 @@ work_item_outcomes.py
 manual_rereview.py
 security_gate.py
 review_contract.py
+review_run_id.py
 triage_repair.py
 validate-triage-comment.py
 stage_signals.py
