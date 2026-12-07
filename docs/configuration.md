@@ -286,7 +286,7 @@ code_cycle:
     timeout: 1200
 ```
 
-`--ci-policy strict|parallel` overrides the file for one `run_cycle.py` run, and `ci_policy=strict|parallel` for one orchestrator invocation; `--ci-timeout` overrides `ci.timeout`. `parallel` reads GitHub checks and rulesets, so it is refused for another `code_host`, which keeps `strict`. See [Review lifecycle → CI policy](review-cycle.md#ci-policy).
+`--ci-policy strict|parallel` overrides the file for one `run_cycle.py` run, and `ci_policy=strict|parallel` for one orchestrator invocation; `--ci-timeout` overrides `ci.timeout`. When neither override nor file value is present, the built-in policy is `strict`. The execution plan records the effective policy and whether it came from the invocation, repository configuration, or built-in default. Every reviewer instruction, retry, detached launch, and resume uses that effective value. `parallel` reads GitHub checks and rulesets, so it is refused for another `code_host`, which keeps `strict`. See [Review lifecycle → CI policy](review-cycle.md#ci-policy) and [the execution-plan contract](execution-plan.md#executionplan-version-3).
 
 `ci.required_checks` declares the checks the gate must pass in both
 `run_cycle.py` and the standalone `ci_gate.py` used by the orchestrators.

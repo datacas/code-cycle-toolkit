@@ -91,6 +91,7 @@ class FakeGitHub:
         self.required_checks: tuple = ()
         self.log: list[tuple] = []
         self.unreadable: str | None = None
+        self.branch_protection_403 = False
         self.clock = clock
 
     def set_checks(self, sha: str, *reads: tuple) -> None:
@@ -118,6 +119,8 @@ class FakeGitHub:
         return gate.PullState(self.state, self.head, "main")
 
     def required(self, repo, base_ref):
+        if self.branch_protection_403:
+            raise gate.PlanRestrictedChecks("private repository branch-protection API returned HTTP 403")
         return self.required_checks
 
     def checks(self, repo, sha):
@@ -285,7 +288,7 @@ class KeyCaseTests(ParallelTestCase):
         self.stages()
         self.github.set_checks(HEAD, PENDING, PENDING, PASSED)
 
-        report = self.parallel()
+        report = self.parallel(ci_policy_source="--ci-policy")
 
         self.assertEqual(rc.APPROVED_END, report.status)
         self.assertEqual([("dispatch", "implement", gate.PENDING),
@@ -315,7 +318,7 @@ class KeyCaseTests(ParallelTestCase):
         self.github.set_checks(HEAD, PENDING)
         self.github.set_checks(FIX, PASSED)
 
-        report = self.parallel()
+        report = self.parallel(ci_policy_source="--ci-policy")
 
         self.assertEqual(rc.APPROVED_END, report.status)
         self.assertEqual([("dispatch", "implement", gate.PENDING),
@@ -326,6 +329,12 @@ class KeyCaseTests(ParallelTestCase):
                           ("dispatch", "rereview", gate.SUCCESS),
                           ("ci_read", FIX, gate.SUCCESS)], self.events())
         self.assertEqual([], self.clock.slept)
+        for role, prompt in (("review", self.reviewer.prompts["review"][0]),
+                             ("resolve", self.implementer.prompts["resolve"][0]),
+                             ("rereview", self.reviewer.prompts["rereview"][0])):
+            with self.subTest(role=role):
+                self.assertIn("Effective CI policy for this run: `parallel`", prompt)
+                self.assertIn("source: `--ci-policy`", prompt)
         (snapshot, wait) = [row["payload"] for row in self.rows("ci")]
         self.assertEqual(("once", gate.CI_PENDING, HEAD),
                          (snapshot["ci_mode"], snapshot["ci_status"], snapshot["ci_head_sha"]))
@@ -756,17 +765,20 @@ class StrictPolicyTests(ParallelTestCase):
         self.assertEqual(rc.APPROVED_END, report.status)
         self.assertEqual([], [entry for entry in self.github.log if entry[0] == "ci_read"])
         prompts = [*self.implementer.prompts["implement"], *self.reviewer.prompts["review"]]
-        self.assertTrue(all("CI policy" not in prompt for prompt in prompts))
+        self.assertTrue(all("Effective CI policy for this run: `strict`" in prompt
+                            and "source: `run_cycle argument`" in prompt for prompt in prompts))
         self.assertEqual([], self.rows("ci"))
         self.assertEqual("strict", self.closing()["ci_policy"])
 
     def test_strict_refuses_an_awaiting_review(self) -> None:
         self.stages()
 
-        report = self.parallel(ci_policy="strict")
+        report = self.parallel(ci_policy="strict", ci_policy_source="--ci-policy")
 
         self.assertEqual("stage_not_completed", report.stop_reason)
         self.assertIn("only the parallel CI policy accepts", report.stopped_because)
+        self.assertIn("effective policy is strict", report.stopped_because)
+        self.assertIn("--from review --pr 4 --ci-policy strict", report.stopped_because)
 
     def test_only_parallel_resolution_gets_the_non_waiting_delta_contract(self) -> None:
         prompts = {}
@@ -774,13 +786,33 @@ class StrictPolicyTests(ParallelTestCase):
             prompts[policy] = rc.compose("resolve", "owner/api", "API-7",
                                          "Resolve the findings from the review.",
                                          change_request_id="4", ci_policy=policy)
-        self.assertNotIn("CI policy", prompts["strict"])
+        self.assertIn("Effective CI policy for this run: `strict`", prompts["strict"])
+        self.assertIn("source: `runtime default`", prompts["strict"])
+        self.assertIn("never report `REVIEW_PASSED_AWAITING_CI`", prompts["strict"])
+        self.assertIn("Effective CI policy for this run: `parallel`", prompts["parallel"])
         self.assertIn(rc.PARALLEL_RESOLVE, prompts["parallel"])
         self.assertIn("review the accumulated diff", prompts["parallel"])
         self.assertNotIn(rc.PARALLEL_RESOLVE, rc.compose(
             "resolve", "owner/api", "API-7", ci_policy="parallel", local_only=True))
-        self.assertNotIn("CI policy", rc.compose("implement", "owner/api", "API-7",
-                                                 ci_policy="parallel", local_only=True))
+        local_prompt = rc.compose("implement", "owner/api", "API-7",
+                                  ci_policy="parallel", ci_policy_source="--ci-policy",
+                                  local_only=True)
+        self.assertIn("Effective CI policy for this run: `parallel`", local_prompt)
+        self.assertIn("source: `--ci-policy`", local_prompt)
+        self.assertNotIn(rc.PARALLEL_IMPLEMENT, local_prompt)
+
+    def test_retry_and_resume_prompts_keep_the_same_effective_policy_and_source(self) -> None:
+        self.stages(rereview=[(AWAITING, {"verified_findings": []})])
+        self.github.set_checks(HEAD, PENDING, PASSED)
+
+        report = self.parallel(ci_policy="parallel", ci_policy_source="--ci-policy",
+                               start_from="rereview", change_request_id="4")
+
+        self.assertEqual(rc.APPROVED_END, report.status)
+        (prompt,) = self.reviewer.prompts["rereview"]
+        self.assertIn("Effective CI policy for this run: `parallel`", prompt)
+        self.assertIn("source: `--ci-policy`", prompt)
+        self.assertIn(rc.PARALLEL_REVIEW, prompt)
 
     def test_parallel_needs_a_github_code_host(self) -> None:
         self.stages()
@@ -789,6 +821,20 @@ class StrictPolicyTests(ParallelTestCase):
         with self.assertRaises(rc.CycleDriverError):
             rc.check_ci_policy("eager", "github")
         rc.check_ci_policy("strict", "bitbucket")
+
+    def test_private_repository_protection_403_does_not_change_effective_policy(self) -> None:
+        self.stages()
+        self.github.branch_protection_403 = True
+        self.github.set_checks(HEAD, PASSED)
+
+        report = self.parallel(ci_policy="parallel", ci_policy_source="--ci-policy")
+
+        self.assertEqual(rc.APPROVED_END, report.status)
+        (review,) = self.reviewer.prompts["review"]
+        self.assertIn("Effective CI policy for this run: `parallel`", review)
+        self.assertIn("source: `--ci-policy`", review)
+        self.assertIn(rc.PARALLEL_REVIEW, review)
+        self.assertIn(("ci_read", HEAD, gate.SUCCESS), self.events())
 
 
 class ResolveDeltaTests(unittest.TestCase):
@@ -1271,8 +1317,9 @@ class ConfigurationTests(unittest.TestCase):
             "code_cycle:\n  code_host: github\n  ci:\n    policy: parallel\n"
             "    timeout: 600\n    required_checks:\n      - build\n"
             "      - name: lint\n        app: 15368\n", encoding="utf-8")
-        cases = (([], ("parallel", 600)),
-                 (["--ci-policy", "strict", "--ci-timeout", "60"], ("strict", 60)))
+        cases = (([], ("parallel", 600, "code_cycle.ci.policy in .code-cycle.yml")),
+                 (["--ci-policy", "strict", "--ci-timeout", "60"],
+                  ("strict", 60, "--ci-policy")))
         for extra, expected in cases:
             with self.subTest(extra=extra):
                 report = rc.CycleReport("owner/api", "API-7", status=rc.APPROVED_END)
@@ -1286,9 +1333,41 @@ class ConfigurationTests(unittest.TestCase):
                                     "--workspace", "current", *extra])
                 self.assertEqual(0, code)
                 kwargs = run.call_args.kwargs
-                self.assertEqual(expected, (kwargs["ci_policy"], kwargs["ci_timeout"]))
+                self.assertEqual(expected, (kwargs["ci_policy"], kwargs["ci_timeout"],
+                                            kwargs["ci_policy_source"]))
                 self.assertEqual((gate.RequiredCheck("build"), gate.RequiredCheck("lint", 15368)),
                                  kwargs["ci_required_checks"])
+
+    def test_cli_parallel_overrides_strict_configuration_and_absence_uses_default(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / ".code-cycle.yml").write_text(
+            "code_cycle:\n  code_host: github\n  ci:\n    policy: strict\n",
+            encoding="utf-8")
+        report = rc.CycleReport("owner/api", "API-7", status=rc.APPROVED_END)
+        with mock.patch.object(rc, "run_cycle", return_value=report) as run, \
+                mock.patch.object(rc, "select_workspace", return_value=(str(root), None)), \
+                mock.patch.object(rc, "save_decisions"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, rc.main(["--task", "API-7", "--repo", "owner/api", "--cwd",
+                                         str(root), "--database", str(root / "t.sqlite"),
+                                         "--workspace", "current", "--ci-policy", "parallel"]))
+        self.assertEqual(("parallel", "--ci-policy"),
+                         (run.call_args.kwargs["ci_policy"],
+                          run.call_args.kwargs["ci_policy_source"]))
+
+        (root / ".code-cycle.yml").write_text("code_cycle:\n  code_host: github\n", encoding="utf-8")
+        with mock.patch.object(rc, "run_cycle", return_value=report) as run, \
+                mock.patch.object(rc, "select_workspace", return_value=(str(root), None)), \
+                mock.patch.object(rc, "save_decisions"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, rc.main(["--task", "API-7", "--repo", "owner/api", "--cwd",
+                                         str(root), "--database", str(root / "default.sqlite"),
+                                         "--workspace", "current"]))
+        self.assertEqual(("strict", "built-in default"),
+                         (run.call_args.kwargs["ci_policy"],
+                          run.call_args.kwargs["ci_policy_source"]))
 
     def test_main_refuses_parallel_on_another_code_host(self) -> None:
         directory = tempfile.TemporaryDirectory()

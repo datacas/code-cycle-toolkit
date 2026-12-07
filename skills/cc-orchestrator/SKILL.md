@@ -595,13 +595,17 @@ invocation option `workspace=current` opts this run into the current checkout.
 
 ## CI policy
 
-Resolve the cycle's CI policy from an explicit `ci_policy=strict|parallel`
-invocation value, then `code_cycle.ci.policy` in `.code-cycle.yml`, then
-`strict`. `strict` is the original flow, and nothing below applies to it.
-`parallel` reviews the change while the code host's checks run, and approves
-only after a clean review and a CI pass of the same SHA. `run_cycle.py
---ci-policy parallel` applies these rules itself; this section is what an
-orchestrator does in its place.
+Resolve the cycle's effective CI policy from an explicit
+`ci_policy=strict|parallel` invocation value, then `code_cycle.ci.policy` in
+`.code-cycle.yml`, then built-in `strict`. The explicit invocation value wins
+over repository configuration. Pass the resolved policy and its source to
+every reviewer, retry, and resumed stage; do not re-read configuration to
+select a different policy later. Under `strict`, tell reviewers never to
+report `REVIEW_PASSED_AWAITING_CI`; an incomplete review or missing required
+evidence stays blocking or unverified. Under `parallel`, a review may run while
+the code host's checks run, and approval needs a clean review plus a CI pass of
+the same SHA. `run_cycle.py --ci-policy parallel` applies these rules itself;
+this section is what an orchestrator does in its place.
 
 The policy reads GitHub checks through the installed runtime's `ci_gate.py`.
 Look for it at exactly these paths, in order:
