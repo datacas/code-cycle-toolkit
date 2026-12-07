@@ -805,9 +805,9 @@ class CommentHistoryRecoveryTests(unittest.TestCase):
 
     def test_runs_and_attribution_are_recovered_once(self) -> None:
         comment = "\n".join([REVIEW_RUN, "- REV-001 ← CCR-20260918-001"])
-        record = self.recover(comment, comment)
+        record = self.recover(comment, "\n".join([TRIAGE_RUN, comment]))
 
-        self.assertEqual(["CCR-20260918-001"], [run.id for run in record.runs])
+        self.assertEqual(["CCR-20260918-001"], [run.id for run in record.review_runs])
         self.assertEqual("CCR-20260918-001", record.attribution["REV-001"])
 
     def test_empty_and_non_numeric_history_start_at_rev_001(self) -> None:
@@ -1000,6 +1000,35 @@ class CommentRunHistoryTests(unittest.TestCase):
     def history(self, *comments, trusted=("Reviewer",)):
         return contract.comment_run_history(comments, trusted_authors=trusted)
 
+    def test_blocked_runtime_and_manual_legacy_duplicate_remain_separate(self) -> None:
+        blocked = self.comment("\n".join([
+            _review(2), receipt_line("attempt-blocked", status="BLOCKED")]))
+        attribution = _review(2).split("[", 1)[1].split("]", 1)[0]
+        manual_line = _review(2).replace("senior_reviewer", "manual")
+        manual = self.comment("\n".join([
+            manual_line, "#### [REV-001] · high · open · - · blocks:yes",
+            f"- REV-001 ← {attribution}",
+        ]), identifier="2")
+        recovered = contract.recover_comment_history([blocked, manual], trusted_authors=["reviewer"])
+
+        self.assertEqual([attribution, attribution], [run.id for run in recovered.review_runs])
+        self.assertEqual({"REV-001": attribution}, recovered.attribution)
+        self.assertIn(f"comment 2 published duplicate review run {attribution}",
+                      recovered.recovery_notes)
+        self.assertEqual([{}, {"REV-001": "open"}],
+                         [run.statuses for run in self.history(blocked, manual)])
+
+    def test_concurrent_manual_processes_allocate_distinct_ids(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        command = [sys.executable, str(ROOT / "scripts" / "review_run_id.py")]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            ids = list(pool.map(
+                lambda _: subprocess.check_output(command, text=True).strip(), range(16)))
+        self.assertEqual(len(ids), len(set(ids)))
+        for run_id in ids:
+            self.assertRegex(run_id, r"^CCR-[0-9a-f]{32}$")
+
     def test_published_comments_fold_into_runs_with_untrusted_ones_ignored(self) -> None:
         runs = self.history(
             self.comment("\n".join([_review(1), "#### [REV-001] · high · open · - · blocks:yes"])),
@@ -1087,6 +1116,8 @@ class RoundDeltaCommentTests(unittest.TestCase):
                 self.assertIn("count line", content)
                 self.assertIn("<details>", content)
                 self.assertIn("at or below 1,200 characters", content)
+                if path in paths[1:]:
+                    self.assertIn("review_run_id.py", content)
 
     def test_multi_round_collapsed_history_keeps_receipts_and_findings_parseable(self) -> None:
         review_receipt = receipt_line(

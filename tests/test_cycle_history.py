@@ -127,6 +127,27 @@ class StoreTestCase(unittest.TestCase):
 
 
 class RebuildAndVerifyTests(StoreTestCase):
+    def test_repeated_rereview_id_retains_the_second_publication_after_sync(self) -> None:
+        remote = FakeRemote(CLAIMED)
+        self.sync(remote)
+        for identifier in (30, 40):
+            previous_runs = "\n".join(item.body.splitlines()[1] for item in CLAIMED)
+            remote.items.append(comment(
+                identifier, "review", 2, extra="\n".join([
+                    previous_runs, _receipt(f"attempt-{identifier}", stage="rereview"),
+                ])))
+
+        synced = self.sync(remote)
+        self.assertEqual("reconciled", synced.source)
+        self.assertEqual(
+            ["review", "resolution", "review", "review"],
+            [run.kind for run in synced.runs])
+        self.assertEqual(statuses(synced.runs), statuses(self.sync(remote).runs))
+        with database(self.path) as connection:
+            connection.execute("UPDATE cycle_history_sync SET schema_version=1")
+        self.assertEqual("rebuilt", self.sync(remote).source)
+        self.assertEqual(statuses(synced.runs), statuses(self.sync(remote).runs))
+
     def test_a_missing_history_is_rebuilt_from_the_trusted_comments(self) -> None:
         remote = FakeRemote(SURVIVED_ONCE)
 
