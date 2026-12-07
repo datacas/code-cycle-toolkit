@@ -976,7 +976,8 @@ class Reported:
     def completes(self, role: str, ci_policy: str = DEFAULT_CI_POLICY) -> bool:
         return completes(role, self.status, ci_policy)
 
-    def explain(self, role: str, ci_policy: str = DEFAULT_CI_POLICY) -> str:
+    def explain(self, role: str, ci_policy: str = DEFAULT_CI_POLICY,
+                change_request_id: str | None = None) -> str:
         if not self.present:
             return f"the {role} reported no structured result"
         if not self.readable:
@@ -984,8 +985,12 @@ class Reported:
         if self.status is None:
             return f"the {role} reported a structured result with no status"
         if self.status == AWAITING_CI_STATUS and ci_policy != "parallel":
+            reference = self.change_request_id or change_request_id or "<change-request-id>"
             return (f"the {role} reported {self.status}, which only the parallel "
-                    "CI policy accepts")
+                    f"CI policy accepts; the effective policy is {ci_policy}. "
+                    f"Recover by resuming with --from {role} --pr {reference} "
+                    f"--ci-policy {ci_policy} after correcting the reviewer contract; "
+                    "this result is incomplete and is not approval")
         return f"the {role} reported {self.status}"
 
 
@@ -1318,6 +1323,7 @@ def compose(role: str, repo_id: str, task_id: str, instruction: str = "",
             workspace: str = "task",
             allowed_test_command: str | None = None,
             ci_policy: str = DEFAULT_CI_POLICY,
+            ci_policy_source: str = "runtime default",
             resolve_review_base: str | None = None,
             command_policy: StagePolicy | None = None,
             temporary_directory: str | None = None,
@@ -1373,6 +1379,21 @@ def compose(role: str, repo_id: str, task_id: str, instruction: str = "",
             "explicit per-run opt-out. This setting applies to persistent "
             "worker worktrees; keep isolated disposable review clones outside "
             "this directory."
+        )
+    parts.append(
+        f"Effective CI policy for this run: `{ci_policy}` (source: "
+        f"`{ci_policy_source}`). This value overrides repository configuration "
+        "when it came from the command line, and remains in force for retries, "
+        "detached execution, and resumes."
+    )
+    if ci_policy == "strict":
+        parts.append(
+            "Strict reviewer output contract: never report "
+            "`REVIEW_PASSED_AWAITING_CI`; that status is reserved for parallel. "
+            "Report `APPROVED` only when the review is complete and the strict "
+            "cycle's required checks for the reviewed head have passed. If the "
+            "review or required evidence is incomplete, report a blocking or "
+            "unverified outcome with its reason; do not convert it to approval."
         )
     if ci_policy == "parallel" and not local_only:
         if role == "implement":
@@ -2517,6 +2538,7 @@ def run_cycle(
     policy_code_host: str | None = None,
     history_remote: HistoryRemote | None = None,
     ci_policy: str = DEFAULT_CI_POLICY,
+    ci_policy_source: str = "run_cycle argument",
     ci_timeout: int = ci_gate.DEFAULT_TIMEOUT,
     ci_required_checks: tuple[ci_gate.RequiredCheck, ...] = (),
     consent: ConsentBroker | None = None,

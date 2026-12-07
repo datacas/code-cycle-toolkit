@@ -187,7 +187,12 @@ rereview and any required security checks before manual merge.
 
 ## CI policy
 
-A cycle runs under one of two CI policies, set by `ci.policy` in `.code-cycle.yml`, by `--ci-policy` for one `run_cycle.py` run, or by `ci_policy=` for one orchestrator invocation. The override wins.
+A cycle runs under one of two CI policies. The effective value is resolved once
+for the invocation: `--ci-policy` (or `ci_policy=` for an orchestrator) wins
+over `code_cycle.ci.policy` in `.code-cycle.yml`, which wins over the built-in
+`strict` default. The plan records both the value and its source. Every stage,
+including a retry, detached launch, and resume, receives that same effective
+policy and source in its instructions.
 
 | Policy | Behaviour |
 |---|---|
@@ -195,6 +200,15 @@ A cycle runs under one of two CI policies, set by `ci.policy` in `.code-cycle.ym
 | `parallel` | The review starts as soon as the implementation is published, while its checks run. Approval needs a clean review **and** a CI pass of the same SHA, decided by the runtime's one CI gate. GitHub only; another code host keeps `strict`. |
 
 Parallel mode never disables CI. It moves the wait to where it is useful: after the review, and only when the review found nothing to fix.
+
+The reviewer contract names the effective policy explicitly. Under `strict`,
+reviewers must not report `REVIEW_PASSED_AWAITING_CI`; that status belongs only
+to `parallel`. A clean review may report `APPROVED` only when the strict cycle's
+required checks for the reviewed head have passed. If review or required
+evidence is incomplete, the reviewer reports a blocking or unverified outcome
+with its reason. The runtime rejects an incompatible status and gives a resume
+command for a corrected review; it never converts that status into approval or
+skips the CI gate.
 
 Under `parallel`, resolution keeps local verification, then reads the pushed
 head's checks once with pending counts and returns without CI fix rounds or a

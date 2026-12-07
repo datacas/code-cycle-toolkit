@@ -96,6 +96,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         self.policy_code_host = options["policy_code_host"]
         self.history_remote = options["history_remote"]
         self.ci_policy = options["ci_policy"]
+        self.ci_policy_source = options.get("ci_policy_source", "run_cycle argument")
         self.ci_timeout = options["ci_timeout"]
         self.ci_required_checks = options.get("ci_required_checks", ())
         self.consent = options["consent"]

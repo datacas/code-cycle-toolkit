@@ -646,6 +646,9 @@ CI_POLICY_SECTION = "## CI policy"
 CI_POLICY_PHRASES = (
     "`ci_policy=strict|parallel`",
     "`code_cycle.ci.policy`",
+    "explicit invocation value wins",
+    "every reviewer, retry, and resumed stage",
+    "never to report `REVIEW_PASSED_AWAITING_CI`",
     f"`{telemetry.AWAITING_CI_STATUS}`",
     "never an approval",
     "`ci_gate.py`",
@@ -659,6 +662,12 @@ CI_POLICY_PHRASES = (
 ) + tuple(f"`{status}`" for status in sorted(telemetry.CI_STATUSES - {telemetry.CI_PENDING}))
 #: The review skills define the status, and the implementation does not wait.
 CI_REVIEW_SKILLS = ("cc-initial-review", "cc-rereview")
+CI_REVIEW_POLICY_PHRASES = (
+    "request's effective CI policy is authoritative",
+    "overrides repository configuration",
+    "never report `REVIEW_PASSED_AWAITING_CI` under `strict`",
+    "blocking or unverified outcome",
+)
 CI_IMPLEMENT_PHRASES = ("`parallel`", "`gh pr checks --watch`", "`IMPLEMENTED`")
 CI_RESOLVE_PHRASES = (
     "`strict`", "`parallel`", "latest trusted `review` or `rereview` receipt",
@@ -696,10 +705,16 @@ def check_ci_policy(root: Path, errors: list[str]) -> None:
         path = root / "skills" / skill / "SKILL.md"
         if not path.is_file():
             continue
-        workflow = extract_section(path.read_text(encoding="utf-8"), "## Workflow") or ""
+        text = path.read_text(encoding="utf-8")
+        workflow = extract_section(text, "## Workflow") or ""
         if f"\n- `{telemetry.AWAITING_CI_STATUS}`:" not in workflow:
             errors.append(f"skills/{skill}/SKILL.md: '## Workflow' does not define "
                           f"`{telemetry.AWAITING_CI_STATUS}`")
+        flattened = " ".join(text.split())
+        for phrase in CI_REVIEW_POLICY_PHRASES:
+            if phrase not in flattened:
+                errors.append(f"skills/{skill}/SKILL.md: reviewer CI policy "
+                              f"does not state {phrase!r}")
     for skill, phrases in ((IMPLEMENT_SKILL, CI_IMPLEMENT_PHRASES),
                            ("cc-resolve-comments", CI_RESOLVE_PHRASES)):
         path = root / "skills" / skill / "SKILL.md"
