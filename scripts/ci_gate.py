@@ -12,11 +12,12 @@ never approves anything. Approval is the caller's, from a clean review *and*
 this result on the same SHA. It never cancels, reruns or edits anything on the
 code host either: it reads.
 
-**Required means declared, or else everything reported.** The required checks
-are the ones the base branch's classic protection and its rulesets declare.
-When they declare none, every check GitHub reports on the SHA is required,
-identified by name and source app. A declared check that has not reported yet
-is pending until the deadline, and missing after it.
+**Required means configured, protected, or else everything reported.** An
+explicit `code_cycle.ci.required_checks` list wins. Otherwise the required
+checks are the ones the base branch's classic protection and its rulesets
+declare. When they declare none, every check GitHub reports on the SHA is
+required, identified by name and source app. A declared check that has not
+reported yet is pending until the deadline, and missing after it.
 
 **Only `success` passes.** `failure`, `cancelled`, `timed_out` and every other
 unsuccessful conclusion fail; `skipped` and `neutral` do not pass either, even
@@ -39,6 +40,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -575,6 +577,27 @@ class GitHubChecks:
         return tuple(found)
 
 
+def configured_required_checks(cwd: str | Path = ".", config_path: str | Path | None = None
+                               ) -> tuple[RequiredCheck, ...]:
+    """Read required checks from the target repository's Code Cycle config."""
+    path = Path(config_path) if config_path is not None else Path(cwd) / ".code-cycle.yml"
+    if not path.exists():
+        if config_path is not None:
+            raise ValueError(f"configuration file does not exist: {path}")
+        return ()
+
+    # Keep the gate usable without loading the cycle driver when no config exists.
+    try:
+        import run_cycle
+    except ImportError as error:
+        raise ValueError(f"cannot load CI configuration {path}: {error}") from error
+    try:
+        config = run_cycle.load_config(path)
+        return run_cycle.ci_required_checks_of(config)
+    except run_cycle.CycleDriverError as error:
+        raise ValueError(f"cannot load CI configuration {path}: {error}") from error
+
+
 def main(argv: list[str] | None = None) -> int:
     apply_gh_environment_defaults()
     parser = argparse.ArgumentParser(
@@ -584,6 +607,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True, help="owner/name on GitHub")
     parser.add_argument("--pr", required=True, help="pull request number")
     parser.add_argument("--sha", required=True, help="the reviewed head, a full SHA")
+    parser.add_argument("--cwd", default=".", help="target repository root (default: current directory)")
+    parser.add_argument("--config", help="Code Cycle config file (default: <cwd>/.code-cycle.yml)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                         help=f"seconds to wait at most (default {DEFAULT_TIMEOUT})")
     parser.add_argument("--poll-interval", type=int, default=DEFAULT_POLL_INTERVAL,
@@ -601,7 +626,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--timeout must be between 1 and {MAX_TIMEOUT} seconds")
     if args.poll_interval < 1:
         parser.error("--poll-interval must be at least 1 second")
-    result = wait_for_checks(GitHubChecks(), args.repo, args.pr.lstrip("#"), args.sha,
+    try:
+        required_checks = configured_required_checks(args.cwd, args.config)
+    except ValueError as error:
+        parser.error(str(error))
+    result = wait_for_checks(GitHubChecks(args.cwd, required_checks=required_checks),
+                             args.repo, args.pr.lstrip("#"), args.sha,
                              timeout=args.timeout, poll_interval=args.poll_interval,
                              once=args.once)
     print(json.dumps(result.to_json(), indent=2))

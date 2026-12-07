@@ -7,6 +7,7 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -54,6 +55,7 @@ class FakeCI:
         self.mergeable_state = mergeable_state
         self.pulls = 0
         self.check_reads = 0
+        self.protection_reads = 0
         self.failure: dict[str, object] = {}
 
     def pull(self, repo, change_request_id):
@@ -68,6 +70,7 @@ class FakeCI:
     def required(self, repo, base_ref):
         if self.required_checks:
             return self.required_checks
+        self.protection_reads += 1
         if "required" in self.failure:
             failure = self.failure["required"]
             if isinstance(failure, BaseException):
@@ -331,21 +334,45 @@ class PlanRestrictionFallbackTests(unittest.TestCase):
         configured = (gate.RequiredCheck("build"),)
         cases = (
             ("protected repo", FakeCI([(run("build"),)], required=configured),
-             False, gate.CI_PASSED, "declared"),
+             False, gate.CI_PASSED, "declared", 0),
             ("403 with declaration", FakeCI([(run("build"),)], required=configured),
-             True, gate.CI_PASSED, "declared"),
+             True, gate.CI_PASSED, "declared", 0),
             ("403 without declaration", FakeCI([(run("build"),)]),
-             True, gate.CI_PASSED, "check_runs_fallback"),
+             True, gate.CI_PASSED, "check_runs_fallback", 1),
             ("403 with no check runs", FakeCI([()]),
-             True, gate.CI_PENDING, "check_runs_fallback"),
+             True, gate.CI_PENDING, "check_runs_fallback", 1),
         )
-        for label, ci, denied, expected, source in cases:
+        for label, ci, denied, expected, source, protection_reads in cases:
             with self.subTest(case=label):
                 if denied:
                     ci.failure["required"] = gate.PlanRestrictedChecks("plan feature unavailable")
                 result = wait(ci, once=True)
                 self.assertEqual(expected, result.status)
                 self.assertEqual(source, result.required_source)
+                self.assertEqual(protection_reads, ci.protection_reads)
+
+
+    def test_gate_cli_passes_target_repository_checks_to_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / ".code-cycle.yml"
+            config.write_text(
+                "code_cycle:\n  ci:\n    required_checks:\n"
+                "      - build\n      - name: lint\n        app: 15368\n",
+                encoding="utf-8")
+            required = (gate.RequiredCheck("build"), gate.RequiredCheck("lint", 15368))
+            result = gate.GateResult(status=gate.CI_PASSED, head_sha=SHA,
+                                     required_source="declared")
+            with mock.patch.object(gate, "apply_gh_environment_defaults"), \
+                    mock.patch.object(gate, "wait_for_checks", return_value=result) as wait_checks, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, gate.main([
+                    "--repo", "owner/api", "--pr", "4", "--sha", SHA,
+                    "--cwd", directory, "--once",
+                ]))
+
+            provider = wait_checks.call_args.args[0]
+            self.assertEqual(required, provider.required_checks)
+            self.assertEqual(directory, provider.cwd)
 
 
     def test_configured_checks_bypass_unavailable_protection_apis(self) -> None:

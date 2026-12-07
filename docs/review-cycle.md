@@ -255,7 +255,7 @@ them approves anything or skips a required check.
 
 ### The CI gate
 
-`scripts/ci_gate.py` is the cycle's only wait on checks. `run_cycle.py` calls it after a clean review, and both orchestrators run its command line. No stage and no model polls: the implementation and the reviews read the checks once and return.
+`scripts/ci_gate.py` is the cycle's only wait on checks. `run_cycle.py` calls it after a clean review, and both orchestrators run its command line with the target repository root so it reads `code_cycle.ci.required_checks` from that repository's `.code-cycle.yml`. No stage and no model polls: the implementation and the reviews read the checks once and return.
 
 - **Required checks** come from `code_cycle.ci.required_checks` when configured; otherwise they are the ones the base branch's classic protection and active rulesets declare. When neither source declares checks, every check reported on the SHA is required, identified by name and source app. If a GitHub plan returns 403 for the protection/ruleset reads, the gate uses check runs reported for that exact SHA and records `check_runs_fallback`. Other read failures remain `CI_UNREADABLE`. Repeated runs count once, as their latest run, so a failed attempt does not block a successful retry.
 - **Only `success` passes.** `failure`, `cancelled`, `timed_out` and every other unsuccessful conclusion fail; `skipped` and `neutral` do not pass either. A declared check that has not reported yet is pending until the deadline, and missing after it.
