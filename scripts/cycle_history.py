@@ -66,7 +66,7 @@ from review_contract import (
 
 #: Bumped when the meaning of the history rows changes. A watermark written
 #: under another version is not trusted, and the history is rebuilt.
-HISTORY_SCHEMA_VERSION = 1
+HISTORY_SCHEMA_VERSION = 2
 
 #: A lock older than this is stale even when its process cannot be checked.
 LOCK_STALE_AFTER = timedelta(hours=24)
@@ -659,9 +659,16 @@ class CycleHistoryStore:
                 id=row["finding_id"], severity=row["severity"], status=row["status"],
                 blocks_approval=bool(row["blocks_approval"]),
                 disposition=row["disposition"]))
+        receipts: dict[str, list[tuple[str, str, str, str, str, str]]] = {}
+        for row in connection.execute(
+                "SELECT comment_id, attempt_id, stage, status, head_sha "
+                "FROM cycle_history_receipts WHERE repo_id=? AND change_request_id=?", scope):
+            receipts.setdefault(row["comment_id"], []).append(
+                (row["attempt_id"], row["stage"], row["status"], row["head_sha"], *scope))
         return [
             HistoryEntry(row["comment_id"], runs=tuple(runs.get(row["comment_id"], ())),
-                         findings=tuple(findings.get(row["comment_id"], ())))
+                         findings=tuple(findings.get(row["comment_id"], ())),
+                         receipts=tuple(receipts.get(row["comment_id"], ())))
             for row in connection.execute(
                 "SELECT comment_id FROM cycle_history_comments "
                 "WHERE repo_id=? AND change_request_id=? AND trusted=1 ORDER BY ordinal",

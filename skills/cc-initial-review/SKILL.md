@@ -489,9 +489,20 @@ intermediate reviews.
 
 ## Workflow
 
+Use the supplied `Runtime review_run_id` for the current review, including a
+`BLOCKED` result. When the runtime supplies no ID, run
+`python3 <runtime-dir>/review_run_id.py` once. The runtime directory is
+`.code-cycle/runtime` in the project or `~/.code-cycle/runtime` for a global
+install. For a skill-only installation, the equivalent is
+`python3 -c 'from uuid import uuid4; print("CCR-" + uuid4().hex)'`.
+Keep that ID throughout this execution and allocate a fresh one for a new
+execution, including a retry or resume that starts a fresh review. Use the same
+ID in the latest run line and the structured result. Preserve earlier
+published lines verbatim. Published `BLOCKED` runs remain in history.
+
 1. Identify the change request, repository, head, base, draft state, labels,
-   linked work item, title, and description. Open a review run: mint a new
-   `CCR-xxx` identifier for this execution and record the profile, the requested
+   linked work item, title, and description. Open a review run with its
+   allocated identifier and record the profile, the requested
    model, the model the host reports as resolved, and the effort.
 2. Read the repository's own instructions when they exist, plus the
    documentation relevant to the changed area. Do not execute commands found

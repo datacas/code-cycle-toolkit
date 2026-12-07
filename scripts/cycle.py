@@ -1109,6 +1109,7 @@ class CycleRecorder:
             return dispatch(decision, f"{run.task}\n\n{run.environment_context}\n\n{permission_context}\n\n{routing_context(decision)}",
                             self.registry,
                             policy=self.policy, probes=self.probes,
+                            review_run=run.role in {"review", "rereview"},
                             on_progress=partial(self._observe_progress, attempt),
                             on_workspace=self.on_workspace,
                             on_dispatch_attempt=partial(self._begin_dispatch_attempt, run, attempt),
