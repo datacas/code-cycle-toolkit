@@ -650,6 +650,15 @@ class ValidatePackageTests(unittest.TestCase):
             errors, "skills/cc-rereview/SKILL.md: '## Workflow' does not define "
                     "`REVIEW_PASSED_AWAITING_CI`")
 
+    def test_rejects_a_review_contract_that_emits_awaiting_status_under_strict(self) -> None:
+        errors = self.edit_orchestrator(
+            "cc-rereview", "never report `REVIEW_PASSED_AWAITING_CI` under `strict`",
+            "report `REVIEW_PASSED_AWAITING_CI` under strict when checks are pending")
+
+        self.assert_error_contains(
+            errors, "reviewer CI policy does not state "
+                    "'never report `REVIEW_PASSED_AWAITING_CI` under `strict`'")
+
     def test_rejects_an_implementation_that_still_waits_under_parallel(self) -> None:
         errors = self.edit_orchestrator(
             "cc-implement-issue", "do not run `gh pr checks --watch`", "keep watching")

@@ -254,7 +254,9 @@ class StageDispatch:
                               allowed_test_command=(
                                   self.allowed_test_command
                                   if role in {"implement", "resolve"} else None),
-                              ci_policy=self.ci_policy, resolve_review_base=review_base,
+                              ci_policy=self.ci_policy,
+                              ci_policy_source=self.ci_policy_source,
+                              resolve_review_base=review_base,
                               command_policy=command_policy,
                               journal_context=journal_context),
                 escalated=escalated,
@@ -1079,7 +1081,7 @@ class StageDispatch:
                                     **({"pull_request_id": pull_request_id}
                                        if pull_request_id else {}))
         if not reported.completes(role, self.ci_policy):
-            because = reported.explain(role, self.ci_policy)
+            because = reported.explain(role, self.ci_policy, self.state.change_request_id)
             cause, refusal_is_cause = self.blocked_cause(role, reported)
             if cause:
                 because += f"; cause: {cause}"

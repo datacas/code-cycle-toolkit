@@ -100,9 +100,17 @@ Version 2 (#328) adds what version 1 could not hold:
   `not_applicable`). No stage policy removes one: an obligation that applies to
   a disabled or omitted stage makes the plan invalid.
 - **Controls** (`controls`): `ci` (implemented by the `ci_gate` control, with
-  its `strict` or `parallel` timing and source) and `merge`, each with a
+  its effective `strict` or `parallel` timing and source) and `merge`, each with a
   requirement (`required`, `optional`, `not_required`) and resolution. A merge
   is never automatic; a plan that says otherwise is rejected.
+
+CI policy precedence is invocation override (`--ci-policy` or the matching
+orchestrator argument), then `code_cycle.ci.policy`, then built-in `strict`.
+The selected value and source stay fixed for every reviewer instruction,
+retry, detached launch, and resume in that invocation. Review instructions also
+name the compatible status contract: `REVIEW_PASSED_AWAITING_CI` is accepted
+only under `parallel`; an incompatible status remains incomplete and receives
+a targeted resume diagnostic instead of being normalized to approval.
 
 `check_executable(stage_id)` refuses a stage the plan has not selected. A
 pending decision, and above all a pending required one, prevents execution: the

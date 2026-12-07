@@ -364,6 +364,7 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                                    else None),
                 base_branch=api.base_branch_of(config, args.cwd),
                 ci_policy=ci_policy,
+                ci_policy_source=execution.ci_policy.source,
                 ci_timeout=ci_timeout,
                 ci_required_checks=ci_required_checks,
                 repair_approval=args.repair_approval,

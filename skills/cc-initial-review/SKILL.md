@@ -663,18 +663,23 @@ skips a suite, such as end-to-end tests on draft pull requests, state that
 explicitly rather than leaving the gap unexplained. Never report `skipped` as
 `passed`.
 
-The request may state the cycle's CI policy: `strict`, the default when none is
-stated, or `parallel`. Under `parallel` the review runs while the checks do,
-and the cycle's own CI gate waits for them afterwards; so read them once and do
-not wait, poll, or run `gh pr checks --watch`. Report every check's state in the
-comment's CI section and never as a finding, a missing one included: the gate,
-not the review, turns a failed, missing, or skipped check into work for the
-next resolution or into a stop. When the
-review completes with no open finding that blocks approval, report `APPROVED`
-only if every required check of the head already passed, and
-`REVIEW_PASSED_AWAITING_CI` otherwise. Its receipt carries the same status for
-the reviewed head, and a retried review reuses its own comment rather than
-posting another.
+The request's effective CI policy is authoritative: an explicit invocation
+value overrides repository configuration, which overrides the built-in
+`strict` default. Keep that value and its source for every retry and resume; do
+not resolve it again from repository configuration. Under `parallel` the
+review runs while the checks do, and the cycle's own CI gate waits for them
+afterwards; so read them once and do not wait, poll, or run `gh pr checks
+--watch`. Report every check's state in the comment's CI section and never as
+a finding, a missing one included: the gate, not the review, turns a failed,
+missing, or skipped check into work for the next resolution or into a stop.
+When the review completes with no open finding that blocks approval, `strict`
+must report `APPROVED` only if every required check of the reviewed head
+already passed; never report `REVIEW_PASSED_AWAITING_CI` under `strict`. If the
+review or required evidence is incomplete, report a blocking or unverified
+outcome with its reason. Under `parallel`, report `APPROVED` only if every
+required check of the head already passed, and `REVIEW_PASSED_AWAITING_CI`
+otherwise. Its receipt carries the same status for the reviewed head, and a
+retried review reuses its own comment rather than posting another.
 
 ## Change-request comment
 

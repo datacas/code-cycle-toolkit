@@ -5655,13 +5655,16 @@ class DetachFlagTests(unittest.TestCase):
                 self.assertEqual(1, len(cursors))
                 self.assertEqual(12, json.loads(cursors[0].read_text())["revision"])
                 self.assertNotIn("--detach", command)
+                self.assertIn("--ci-policy", command)
+                self.assertIn("strict", command)
                 return mock.Mock(pid=4321)
 
             output = io.StringIO()
             with mock.patch.object(rc, "status_directory", return_value=directory), \
                     mock.patch.object(rc.subprocess, "Popen", side_effect=start_worker), \
                     contextlib.redirect_stdout(output):
-                self.assertEqual(0, rc.detach(["--task", "247", "--detach"], None))
+                self.assertEqual(0, rc.detach(
+                    ["--task", "247", "--ci-policy", "strict", "--detach"], None))
 
         self.assertIn("--line", output.getvalue())
         self.assertIn("--cursor-file", output.getvalue())
