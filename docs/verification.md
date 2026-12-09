@@ -635,12 +635,12 @@ The final status depends on the decision and on the rest of the cycle:
   CI. If the review is `APPROVED` and CI passes, it ends
   `VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`. The
   stopped line names the accepted check and the HEAD it applies to.
-- **`outside`** asks the runtime to run the check outside its stage. When no
-  safe, authorized mechanism can provide evidence, the answer remains
-  `HUMAN_INTERVENTION` with `stop_reason=verification_unverified`; the stopped
-  line names the check and HEAD and says outside-stage verification is
-  unavailable. If an authorized mechanism does run it, its evidence is judged
-  by the normal verification rules.
+- **`outside`** asks the runtime to run the frozen check command in a detached
+  workspace at the recorded HEAD. The runtime captures its exit status and
+  output and records `pass` or `fail` under the normal verification rules.
+  The option is omitted when no runnable command or cycle workspace is
+  available; the decision then offers `accept` alone. An unanswered choice
+  remains `HUMAN_INTERVENTION` with `stop_reason=verification_unverified`.
 - **deny** records a permission denial, not an acceptance. The denied check
   remains `unverified`; after applicable stages and a passing CI gate, the
   cycle ends `VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`

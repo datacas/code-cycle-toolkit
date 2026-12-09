@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import hashlib
+import shlex
 from dataclasses import replace
 from typing import Any, TYPE_CHECKING
 
@@ -535,6 +536,14 @@ class PlanRuntime:
                         correlation={"head_sha": head, "check": check.id, "conditions": digest}):
                     return self.stop("verification decision could not be persisted", "BLOCKED")
                 answer = submitted
+            if answer == "outside":
+                result = self.run_outside_verification(check, head, cause, key, conditions)
+                if result is not None:
+                    return result
+                # The verification plan now contains the executed result. Re-enter
+                # the barrier so pass/fail follows the same rules as every other
+                # verification result.
+                return self.verification_barrier()
             detail = {"check": check.id, "command": check.command, "head_sha": head,
                       "cause": cause, "decision": answer or "unanswered", "decision_key": key}
             self.report.pending_verification.append(detail)
@@ -546,16 +555,78 @@ class PlanRuntime:
                         detail=json.dumps(conditions, sort_keys=True, default=str),
                         correlation={"head_sha": head, "check": check.id, "conditions": digest}):
                     return self.stop("verification question could not be persisted", "BLOCKED")
+            workspace = getattr(self, "cwd", None)
+            outside_available = bool(workspace) and not is_manual_command(check.command)
+            if outside_available:
+                try:
+                    outside_available = self.api._git_line(workspace, ["rev-parse", "HEAD"], 30) == head
+                except (OSError, RuntimeError, self.api.subprocess.SubprocessError):
+                    outside_available = False
+            options = ["Accept as not_verified"]
+            if outside_available:
+                options.append("Run the frozen check")
             self.report.verification_questions = [{"id": key,
-                "prompt": f"Required check {check.id} on {head} remains not_verified: {cause}. Accept it as not_verified or run outside the stage?",
-                "options": ["Accept as not_verified", "Run outside the stage (unavailable: no safe authorised evidence mechanism)"],
+                "prompt": (f"Required check {check.id} on {head} remains not_verified: {cause}. "
+                           + ("Accept it as not_verified or let the runtime run the frozen check?"
+                              if outside_available else "Accept it as not_verified?")),
+                "options": options,
                 "recommended": "Accept as not_verified", "blocks": [check.id]}]
-            return self.stop(("Outside-stage verification is unavailable; no safe authorised mechanism exists. "
-                              if answer == "outside" else "")
-                + f"Required check {check.id} remains not_verified on {head}; decision {key} is pending. "
-                  "Answer with --verification-answer KEY=accept or KEY=outside; unchanged resumes stay stopped.",
+            answers = ("KEY=accept or KEY=outside" if outside_available else "KEY=accept")
+            return self.stop(
+                f"Required check {check.id} remains not_verified on {head}; decision {key} is pending. "
+                  f"Answer with --verification-answer {answers}; unchanged resumes stay stopped.",
                 stop_reason="verification_unverified")
         return None
+
+    def run_outside_verification(self: Any, check, head: str, cause: str, key: str, conditions: dict):
+        """Run an explicitly accepted frozen check in a detached cycle workspace."""
+        from executors import _git_output
+
+        source = getattr(self, "cwd", None)
+        if not source or is_manual_command(check.command):
+            return self.stop("outside-stage verification is unavailable for this check",
+                             stop_reason="verification_unverified")
+        if self.api._git_line(source, ["rev-parse", "HEAD"], 30) != head:
+            return self.stop("verification answer is stale: workspace HEAD changed",
+                             stop_reason="verification_unverified")
+        directory = self.api.tempfile.mkdtemp(prefix="code-cycle-outside-verify-")
+        try:
+            self.api.Path(directory).rmdir()
+            _git_output(source, "clone", "--no-hardlinks", "--no-checkout", source, directory, timeout=300)
+            _git_output(directory, "remote", "remove", "origin")
+            _git_output(directory, "checkout", "--detach", head)
+            command = shlex.split(check.command)
+            completed = self.api.subprocess.run(command, cwd=directory, capture_output=True,
+                text=True, timeout=self.command_timeout_seconds(check.command), check=False)
+            output = (completed.stdout or "") + (completed.stderr or "")
+            if (self.api._git_line(source, ["rev-parse", "HEAD"], 30) != head
+                    or _git_output(directory, "rev-parse", "HEAD") != head
+                    or _git_output(directory, "diff", "--name-only", "HEAD")):
+                raise RuntimeError("workspace HEAD or tracked source changed during verification")
+            outcome = "pass" if completed.returncode == 0 else "fail"
+            evidence = ({"command": check.command, "exit_code": completed.returncode,
+                         "executed": 1, "output": output,
+                         "output_sha256": hashlib.sha256(output.encode()).hexdigest()},)
+            plan = self.state.verification_plan.record(CheckResult(check.id, head, outcome,
+                evidence=evidence, cause="outside_execution" if outcome == "pass" else "command_failed",
+                attempts=({"decision_key": key, "cause": cause,
+                           "conditions": hashlib.sha256(json.dumps(conditions, sort_keys=True,
+                               default=str).encode()).hexdigest()},)))
+            self.state.verification_plan = plan
+            self.plan_conclusion = plan.cap("verified", head)
+            self.report.pending_verification = [{"check": check.id, "command": check.command,
+                "head_sha": head, "cause": cause, "decision": "outside", "decision_key": key,
+                "result": outcome, "output": output}]
+            self.journal.record("decision_answered", component="verification", decision_key=key,
+                status="outside", command=check.command, reason=cause,
+                correlation={"head_sha": head, "check": check.id, "evidence": outcome})
+            self.save_plan()
+            return None
+        except (OSError, ValueError, RuntimeError, self.api.subprocess.SubprocessError) as error:
+            return self.stop(f"outside verification could not complete: {error}",
+                             stop_reason="verification_unverified")
+        finally:
+            self.api._remove_workspace(directory)
 
     def verification_timeout(self: Any, outcome):
         """A killed stage supplies no pass, even if partial output claims one."""

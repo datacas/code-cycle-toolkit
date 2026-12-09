@@ -31,17 +31,22 @@ time limit records cause `time_limit`, `limit_seconds` (the stage's limit) and
 [Configuration](configuration.md#verification-timeouts)) for each required
 check it left unverified on the HEAD it was checking.
 
-The runtime stops with `HUMAN_INTERVENTION` and asks one check at a time: accept
-it as `not_verified`, or run it through a safe authorised mechanism outside the
-stage. Outside-stage execution is currently unavailable; selecting it never
-simulates a run or authorises a command. Answer on resume with
-`--verification-answer verification:<digest>=accept` (or `=outside`), using the
-key printed in the decision. The question and answer live in the journal,
-bound to the check definition, HEAD, cause and relevant conditions (time limit,
-command policy and permissions). No plan field is added. An unanswered decision
-keeps unchanged resumes stopped before dispatch; an accepted decision is reused
-without repeating the question or the check. A changed HEAD or check invalidates
-the answer. Changed conditions allow one verification retry before another stop.
+The runtime stops with `HUMAN_INTERVENTION` and asks one check at a time. When a
+cycle workspace and runnable configured command are available, the choices are
+to accept it as `not_verified` or let the runtime run the frozen check. Otherwise
+the question and command offer `accept` alone. `outside` runs the exact configured
+command in a detached workspace checked out at the recorded HEAD, with the
+configured check timeout. The runtime records the exit status and output; zero
+records `pass`, while a nonzero exit records `fail` with its output. It does not
+accept an unexecuted claim. Answer on resume with
+`--verification-answer verification:<digest>=accept` or, when offered,
+`=outside`, using the key printed in the decision. The question and answer live
+in the journal, bound to the check definition, HEAD, cause and relevant
+conditions (time limit, command policy and permissions). No plan field is added.
+An unanswered decision keeps unchanged resumes stopped before dispatch; an
+accepted decision is reused without repeating the question or the check. A
+changed HEAD or check invalidates the answer. Changed conditions allow one
+verification retry before another stop.
 
 After acceptance, independent stages continue and a valid review on the same
 HEAD is reused. The current HEAD still reaches the normal CI gate. Failed CI
