@@ -127,6 +127,7 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                         help=("start the cycle in its own session and return at once, "
                               "so a host's task time limit cannot stop it; follow it "
                               "with cycle_status.py and read its report in the printed log"))
+    parser.add_argument("--cycle-id", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--verbose", action="store_true",
                         help="show stage starts, live progress, and stage results")
     parser.add_argument("--progress-interval", type=float, default=60,
@@ -275,7 +276,7 @@ def main(api: Any, argv: list[str] | None = None) -> int:
     if args.detach:
         # Everything that can be refused was refused above, where a person is
         # still reading; the detached run repeats those checks on its own.
-        return api.detach(list(api.sys.argv[1:] if argv is None else argv), args.database)
+        return api.detach(list(api.sys.argv[1:] if argv is None else argv), args.database, repo)
 
     if resumed is not None:
         # Recorded only now that every preflight check passed: a rerun that
@@ -348,6 +349,7 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                 workspace=args.workspace,
                 work_item_provider=work_item_provider,
                 work_item_repository=work_item_repository,
+                cycle_id=args.cycle_id,
                 code_host=code_host,
                 policy_code_host=policy_code_host,
                 publication_auditor=publication_auditor,

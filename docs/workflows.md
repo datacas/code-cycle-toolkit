@@ -372,10 +372,10 @@ python3 ~/.code-cycle/runtime/run_cycle.py --task 123 --ci-policy parallel --det
 python3 ~/.code-cycle/runtime/run_cycle.py --task 123 --detach
 # detached: run_cycle.py is running as process 48213
 # log: ~/.config/code-cycle-toolkit/status/detached-20260930T101500Z-48210-8a1c2e4b.log
-# progress: python3 ~/.code-cycle/runtime/cycle_status.py --line --cursor-file ~/.config/code-cycle-toolkit/status/detached-20260930T101500Z-48210-8a1c2e4b.cursor
+# progress: python3 ~/.code-cycle/runtime/cycle_status.py --line --cycle cycle-<id> --repo owner/repository --cursor-file ~/.config/code-cycle-toolkit/status/detached-20260930T101500Z-48210-8a1c2e4b.cursor
 ```
 
-Every check that can refuse the run happens before it detaches, so a mistake is still printed where you launched it. The detached run's report and any error go to the log. The cursor file is seeded before the worker starts. Reuse the printed command at each scheduled wake-up; it advances the cursor only after its output is flushed. A missing cursor starts with current unfinished cycles, while a corrupt cursor exits with an error and is left untouched. An empty result means no status changed since the cursor. Stop it with `kill <pid>`: like any other stop request, that is recorded.
+Every check that can refuse the run happens before it detaches, so a mistake is still printed where you launched it. The detached run's report and any error go to the log. The progress command selects that run's cycle and repository; omitting both selectors from a manual `--line` command covers every cycle. The cursor file is seeded before the worker starts. Reuse the printed command at each scheduled wake-up; it advances the cursor only after its output is flushed. A missing cursor starts with the selected cycle's current status, while a corrupt cursor exits with an error and is left untouched. An empty result means no status changed since the cursor. Stop it with `kill <pid>`: like any other stop request, that is recorded.
 
 **Approved comment repair:** when a trusted GitHub comment has one uniquely provable malformed triage line, the runtime report may include a repair proposal with its original and proposed content plus a SHA-256 digest. Review the proposal, then resume with `--repair-approval COMMENT_ID:SHA256` using the exact comment ID and digest shown in the report. The driver re-reads the comment before editing and verifies it afterward; if its content changed or the history needed to prove the repair is unavailable, it leaves the comment for manual repair.
 

@@ -1049,7 +1049,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Show the status of code-cycle runs.")
     parser.add_argument("--follow", action="store_true", help="refresh until interrupted")
     parser.add_argument("--line", action="store_true",
-                        help="print each cycle as one user-facing progress line")
+                        help="print each cycle as one user-facing progress line; without a selector, covers every cycle")
+    parser.add_argument("--cycle", default=None,
+                        help="with --line, print only this cycle ID (default: every cycle)")
+    parser.add_argument("--repo", default=None,
+                        help="with --line, print only cycles for this repository")
     parser.add_argument("--since", default=None,
                         help="with --line, print snapshots updated after this ISO 8601 timestamp")
     parser.add_argument("--cursor-file", default=None,
@@ -1071,6 +1075,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--since requires --line")
     if args.cursor_file and not args.line:
         parser.error("--cursor-file requires --line")
+    if args.cycle is not None and not args.line:
+        parser.error("--cycle requires --line")
+    if args.repo is not None and not args.line:
+        parser.error("--repo requires --line")
     if args.cursor_file and args.since:
         parser.error("--cursor-file cannot be combined with --since")
     try:
@@ -1105,6 +1113,13 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 statuses = read_statuses(directory)
                 ceiling = 0
+
+            if args.cycle is not None or args.repo is not None:
+                statuses = [
+                    status for status in statuses
+                    if (args.cycle is None or status.get("cycle_id") == args.cycle)
+                    and (args.repo is None or status.get("repo") == args.repo)
+                ]
 
             next_cursor = cursor
             if cursor_path is not None:

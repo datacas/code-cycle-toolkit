@@ -5649,6 +5649,7 @@ class DetachFlagTests(unittest.TestCase):
                 json.dumps({"cycle_id": "existing", "revision": 12, "finished": True}),
                 encoding="utf-8",
             )
+            cycle_ids = []
 
             def start_worker(command, **kwargs):
                 cursors = list(directory.glob("*.cursor"))
@@ -5657,6 +5658,9 @@ class DetachFlagTests(unittest.TestCase):
                 self.assertNotIn("--detach", command)
                 self.assertIn("--ci-policy", command)
                 self.assertIn("strict", command)
+                cycle_id = command[command.index("--cycle-id") + 1]
+                self.assertTrue(cycle_id.startswith("cycle-"))
+                cycle_ids.append(cycle_id)
                 return mock.Mock(pid=4321)
 
             output = io.StringIO()
@@ -5664,9 +5668,12 @@ class DetachFlagTests(unittest.TestCase):
                     mock.patch.object(rc.subprocess, "Popen", side_effect=start_worker), \
                     contextlib.redirect_stdout(output):
                 self.assertEqual(0, rc.detach(
-                    ["--task", "247", "--ci-policy", "strict", "--detach"], None))
+                    ["--task", "247", "--ci-policy", "strict", "--detach"],
+                    None, "owner/repository"))
 
         self.assertIn("--line", output.getvalue())
+        self.assertIn(f"--cycle {cycle_ids[0]}", output.getvalue())
+        self.assertIn("--repo owner/repository", output.getvalue())
         self.assertIn("--cursor-file", output.getvalue())
 
 

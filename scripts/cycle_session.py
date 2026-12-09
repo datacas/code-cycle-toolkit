@@ -144,6 +144,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             verification_available=self.verification_available,
             work_item_provider=self.work_item_provider,
             work_item_repository=self.work_item_repository,
+            cycle_id=options.get("cycle_id"),
             shadow=self.shadow,
             skills_by_role=self.api.SKILL_FOR_ROLE,
             change_request_id=self.state.change_request_id,
