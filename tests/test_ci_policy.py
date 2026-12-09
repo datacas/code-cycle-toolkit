@@ -328,6 +328,8 @@ class KeyCaseTests(ParallelTestCase):
                           ("dispatch", "resolve", gate.PENDING),
                           ("dispatch", "rereview", gate.SUCCESS),
                           ("ci_read", FIX, gate.SUCCESS)], self.events())
+        self.assertTrue(any(f"CI_PASSED on {FIX[:12]}" in line
+                            for _, line in report.notes), report.notes)
         self.assertEqual([], self.clock.slept)
         for role, prompt in (("review", self.reviewer.prompts["review"][0]),
                              ("resolve", self.implementer.prompts["resolve"][0]),
@@ -664,6 +666,48 @@ class AccumulatingCommentTests(unittest.TestCase):
 
         self.assertIsNone(result)
         self.assertIn("attempt_id=unknown", report.notes[0][1])
+
+
+class PublicationOrderTests(unittest.TestCase):
+    """Repeated receipts in accumulating comments retain publication order."""
+
+    GATED = "attempt-gated"
+    EARLIER = "attempt-earlier"
+    LATER = "attempt-later"
+
+    def problem(self, bodies: list[str]) -> str | None:
+        session = mock.Mock(spec=["pull_number", "api", "remote", "trusted_authors",
+                                  "repo_id", "report"])
+        session.pull_number.return_value = "4"
+        session.api = rc
+        session.trusted_authors = ("reviewer",)
+        session.repo_id = "owner/api"
+        session.remote.comments.return_value = [
+            contract.ProviderComment(body=body, author="reviewer", id=str(index),
+                                     url=f"https://github.com/owner/api/pull/4#issuecomment-{index}")
+            for index, body in enumerate(bodies, start=1)]
+        session.report = rc.CycleReport(repo_id="owner/api", task_id="t")
+        return cycle_review_gate.ReviewGate.receipt_problem(
+            session, "review", HEAD, {self.GATED})
+
+    def test_repeated_earlier_receipts_after_gated_receipt_are_historical(self) -> None:
+        body = "\n".join((receipt("review", self.GATED, "APPROVED", HEAD),
+                           receipt("implement", self.EARLIER, "IMPLEMENTED", HEAD)))
+
+        self.assertIsNone(self.problem([body]))
+
+    def test_receipt_published_in_a_newer_comment_still_blocks(self) -> None:
+        self.assertIn("another stage published after it", self.problem([
+            receipt("review", self.GATED, "APPROVED", HEAD),
+            receipt("resolve", self.LATER, "RESOLVED", HEAD),
+        ]))
+
+    def test_new_attempt_first_in_accumulating_comment_still_blocks(self) -> None:
+        body = "\n".join((receipt("resolve", self.LATER, "RESOLVED", HEAD),
+                           receipt("review", self.GATED, "APPROVED", HEAD),
+                           receipt("implement", self.EARLIER, "IMPLEMENTED", HEAD)))
+
+        self.assertIn("another stage published after it", self.problem([body]))
 
 
 class StopCauseTests(unittest.TestCase):
