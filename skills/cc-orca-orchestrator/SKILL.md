@@ -449,7 +449,8 @@ schedule.
 
 For a detached `run_cycle.py`, keep stage start and end lines immediate in the
 coordinator. Follow the status snapshots through the host's monitoring
-facility. Run the printed `cycle_status.py --line --cursor-file <path>` command
+facility. Run the printed `cycle_status.py --line --cycle <id> --repo <selector>
+--cursor-file <path>` command
 at each check; it stores an opaque revision cursor atomically after emitting
 the snapshots, so re-arming the monitor neither replays earlier lines nor
 misses later updates. Its lines include the executor-reported workspace
