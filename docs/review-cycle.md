@@ -495,6 +495,14 @@ naming its attempt and the reason. A malformed receipt of the attempt being gate
 or one whose attempt cannot be read but which mentions it, still stops the cycle
 as `BLOCKED` with `its receipt cannot be read (<reason>)`, naming the offending
 key, because approval never rests on an unreadable receipt of its own attempt.
+For publication order, the first valid receipt for this repository and change
+request in each trusted comment represents that comment's attempt; later
+receipts in the same body are repeated history. The gate compares those
+per-comment publications in comment order, so an accumulating comment with the
+gated receipt first does not appear newer because it repeats older receipts
+after it. A later comment or a new attempt at the front still invalidates the
+gated review. The CI report line uses the SHA passed to the gate and checked by
+that read.
 Plan reuse and history recovery read the same way. `trusted_receipts`, which
 decides whether a clean review is reused and which review boundary a resolution
 starts from, still treats any unreadable trusted receipt as possibly the latest

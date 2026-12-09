@@ -109,6 +109,7 @@ class ReviewGate:
         except self.api.CycleDriverError as error:
             return f"the comments of change request {number} could not be read: {error}"
         receipts = []
+        published_receipts = []
         for comment in comments:
             author = (comment.author.strip().casefold()
                       if isinstance(comment.author, str) else None)
@@ -125,9 +126,16 @@ class ReviewGate:
                 line = "warning: " + diagnostic
                 if all(text != line for _, text in self.report.notes):
                     self.report.note(line)
-            receipts.extend(receipt for receipt in found
-                            if receipt["repo"] == self.repo_id
-                            and receipt["change_request_id"] == number)
+            comment_receipts = [receipt for receipt in found
+                                if receipt["repo"] == self.repo_id
+                                and receipt["change_request_id"] == number]
+            receipts.extend(comment_receipts)
+            # Summary comments accumulate receipts, with the current attempt
+            # first and earlier attempts repeated after it. Only the first
+            # matching receipt in each comment identifies that publication;
+            # quoted receipts later in the same body are historical evidence.
+            if comment_receipts:
+                published_receipts.append(comment_receipts[0])
         mine = [receipt for receipt in receipts if receipt["attempt_id"] in attempts]
         if not mine:
             return "no trusted comment carries its receipt"
@@ -136,7 +144,7 @@ class ReviewGate:
             return "its receipt names another stage, head or status"
         if any(self.api.receipt_provenance(receipt) != provenance for receipt in mine):
             return f"its receipt is not a {provenance} receipt"
-        if receipts[-1]["attempt_id"] not in attempts:
+        if published_receipts[-1]["attempt_id"] not in attempts:
             return "another stage published after it"
         return None
 
