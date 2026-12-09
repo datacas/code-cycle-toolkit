@@ -356,7 +356,8 @@ stops a background command after 30 minutes by default, and the executor the
 cycle started stops with it. From an agent, always start the runtime with
 `--detach`. It refuses a bad invocation first, where you can still read the
 reason, then runs the cycle in its own session and returns at once with the
-process ID, a log path, and the `cycle_status.py --follow` command. Never hold
+process ID, a log path, and a cycle- and repository-scoped `cycle_status.py`
+progress command. Never hold
 the cycle in a foreground or background task of your own instead, and never
 raise a task's time limit as a substitute: detaching is what keeps a host limit
 from reaching the cycle. Follow it with `cycle_status.py`, read its final report
@@ -545,7 +546,8 @@ schedule.
 
 For a detached `run_cycle.py`, keep stage start and end lines immediate in the
 coordinator. Follow the status snapshots through the host's monitoring
-facility. Run the printed `cycle_status.py --line --cursor-file <path>` command
+facility. Run the printed `cycle_status.py --line --cycle <id> --repo <selector>
+--cursor-file <path>` command
 at each check; it stores an opaque revision cursor atomically after emitting
 the snapshots, so re-arming the monitor neither replays earlier lines nor
 misses later updates. Its lines include the executor-reported workspace

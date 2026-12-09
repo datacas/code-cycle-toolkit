@@ -2525,6 +2525,7 @@ def run_cycle(
     workspace: str = "task",
     work_item_provider: str | None = None,
     work_item_repository: str | None = None,
+    cycle_id: str | None = None,
     code_host: str | None = None,
     trusted_authors: tuple[str, ...] = (),
     resolve_effort: str | None = None,
@@ -3447,7 +3448,7 @@ def _detach_flag(argument: str) -> bool:
     return argument.startswith("--de") and "--detach".startswith(argument)
 
 
-def detach(arguments: list[str], database: str | None) -> int:
+def detach(arguments: list[str], database: str | None, repo: str | None = None) -> int:
     """Start this same cycle in its own session, and return at once.
 
     A host that runs commands as tasks with a time limit, such as an agent's
@@ -3461,6 +3462,7 @@ def detach(arguments: list[str], database: str | None) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = uuid.uuid4().hex[:8]
+    cycle_id = f"cycle-{uuid.uuid4().hex}"
     log = directory / f"detached-{stamp}-{os.getpid()}-{run_id}.log"
     cursor_file = directory / f"detached-{stamp}-{os.getpid()}-{run_id}.cursor"
     from workspace_setup import commit_setup, own_file
@@ -3477,13 +3479,16 @@ def detach(arguments: list[str], database: str | None) -> int:
     with open(log, "ab") as handle:
         process = subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()),
-             *(argument for argument in arguments if not _detach_flag(argument))],
+             *(argument for argument in arguments if not _detach_flag(argument)),
+             "--cycle-id", cycle_id],
             stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
             close_fds=True, **options,
         )
         commit_setup()
     progress = [sys.executable, str(Path(__file__).resolve().with_name("cycle_status.py")),
-                "--line", "--cursor-file", str(cursor_file)]
+                "--line", "--cycle", cycle_id, "--cursor-file", str(cursor_file)]
+    if repo:
+        progress += ["--repo", repo]
     if database:
         progress += ["--database", database]
     print(f"detached: run_cycle.py is running as process {process.pid}")

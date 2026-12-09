@@ -422,6 +422,102 @@ class CycleStatusTests(unittest.TestCase):
         self.assertIn("new-stage", lines[0])
         self.assertNotIn("old-stage", result.stdout)
 
+    def test_cycle_selector_limits_line_feed_to_its_final_status(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            selected = {
+                "cycle_id": "cycle-selected",
+                "finished": True,
+                "status": "implemented",
+                "updated_at": "2026-09-30T12:00:00+00:00",
+                "stage": {"role": "implement", "finished": True, "status": "pass"},
+            }
+            unrelated = {
+                "cycle_id": "cycle-other",
+                "finished": False,
+                "updated_at": "2026-09-30T12:00:01+00:00",
+                "stage": {"role": "review", "finished": False, "activity": "unrelated"},
+            }
+            for status in (selected, unrelated):
+                (directory / f"{status['cycle_id']}.json").write_text(
+                    json.dumps(status), encoding="utf-8"
+                )
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "cycle_status.py"),
+                 "--line", "--cycle", "cycle-selected", "--status-dir", str(directory)],
+                capture_output=True, text=True, check=False,
+            )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(result.stdout.splitlines()))
+        self.assertIn("cycle done", result.stdout)
+        self.assertNotIn("cycle-other", result.stdout)
+        self.assertNotIn("unrelated", result.stdout)
+
+    def test_line_help_names_cycle_scope_and_unselected_mode_covers_every_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for cycle_id in ("cycle-one", "cycle-two"):
+                (directory / f"{cycle_id}.json").write_text(
+                    json.dumps({"cycle_id": cycle_id, "finished": False,
+                                "stage": {"role": cycle_id, "finished": False}}),
+                    encoding="utf-8",
+                )
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "cycle_status.py"),
+                 "--line", "--status-dir", str(directory)],
+                capture_output=True, text=True, check=False,
+            )
+            help_result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "cycle_status.py"), "--help"],
+                capture_output=True, text=True, check=False,
+            )
+            scoped_results = {
+                cycle_id: subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / "cycle_status.py"),
+                     "--line", "--cycle", cycle_id, "--status-dir", str(directory)],
+                    capture_output=True, text=True, check=False,
+                )
+                for cycle_id in ("cycle-one", "cycle-two")
+            }
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("cycle-one", result.stdout)
+        self.assertIn("cycle-two", result.stdout)
+        self.assertIn("--cycle", help_result.stdout)
+        self.assertIn("every cycle", help_result.stdout)
+        for document in ("docs/workflows.md", "docs/instrumentation.md"):
+            self.assertIn("--cycle", (ROOT / document).read_text(encoding="utf-8"))
+        for selected, other in (("cycle-one", "cycle-two"), ("cycle-two", "cycle-one")):
+            with self.subTest(selected=selected):
+                scoped = scoped_results[selected]
+                self.assertEqual(0, scoped.returncode, scoped.stderr)
+                self.assertIn(selected, scoped.stdout)
+                self.assertNotIn(other, scoped.stdout)
+
+    def test_repository_selector_limits_line_feed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            statuses = (
+                {"cycle_id": "cycle-in-repo", "repo": "owner/repository",
+                 "finished": False, "stage": {"role": "selected", "finished": False}},
+                {"cycle_id": "cycle-other-repo", "repo": "owner/other",
+                 "finished": False, "stage": {"role": "unrelated", "finished": False}},
+            )
+            for status in statuses:
+                (directory / f"{status['cycle_id']}.json").write_text(
+                    json.dumps(status), encoding="utf-8"
+                )
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "cycle_status.py"),
+                 "--line", "--repo", "owner/repository", "--status-dir", str(directory)],
+                capture_output=True, text=True, check=False,
+            )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("selected", result.stdout)
+        self.assertNotIn("unrelated", result.stdout)
+
     def _write_cursor_status(self, directory: Path, cycle_id: str, revision: int,
                              *, finished: bool = False, activity: str = "working") -> None:
         (directory / f"{cycle_id}.json").write_text(json.dumps({

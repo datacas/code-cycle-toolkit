@@ -1056,7 +1056,8 @@ row still says `succeeded`, because it did.
 The runtime also writes one atomic status snapshot per cycle beside the
 telemetry database. `cycle_status.py` reads those snapshots from any terminal;
 the snapshot is updated while a dispatch runs and retained after the cycle
-finishes. `cycle_status.py --line --cursor-file <path>` prints snapshots newer
+finishes. `cycle_status.py --line --cycle <id> --repo <selector> --cursor-file
+<path>` prints only that cycle's snapshots for the selected repository, newer
 than a persisted revision cursor, each as one user-facing line, for a host
 monitoring facility to relay. The cursor advances only after output is flushed;
 a stale cursor resets to the current unfinished cycles. `--since <timestamp>`
