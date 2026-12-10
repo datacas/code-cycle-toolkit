@@ -5,6 +5,27 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported
 
+
+def resolution_receipt_problem(publication: dict[str, Any] | None, head: str | None,
+                               *, head_moved: bool | None,
+                               head_check: str | None = None) -> str | None:
+    """Return an itemized explanation when this resolve attempt has no receipt."""
+    state = publication.get("state") if isinstance(publication, dict) else None
+    if state == "published":
+        return None
+    receipt = (f"not observed for this attempt (state: {state})" if state
+               else "not observed for this attempt")
+    movement = ("not checked" if head_moved is None else
+                "confirmed" if head_moved else "not confirmed")
+    pull_request_head = (f"observed: {head or 'missing'}" if head_check == "observed"
+                         else "unavailable" if head_check == "unavailable" else "not checked")
+    return "\n".join((
+        "publication evidence checked:",
+        f"- pull request head: {pull_request_head}",
+        f"- resolve head movement: {movement}",
+        f"- resolution receipt: {receipt}",
+    ))
+
 class PublicationHistory:
     def lock_change_request(self: Any, request: str) -> CycleReport | None:
         """Hold the per-machine writer lock on `request` until the cycle ends."""
@@ -324,6 +345,25 @@ class PublicationHistory:
             # Seen on the first read, or confirmed, failed or unverified by the
             # bounded re-reads (#446).
             return self.settle_publication(role, request, attempt_id, synced, published, reported)
+        reconciliation = (reported.runtime or {}).get("reconciliation")
+        if (role == "resolve" and isinstance(attempt_id, str)
+                and not (isinstance(reconciliation, dict)
+                         and reconciliation.get("reconciled") is True)):
+            publication_check = (reported.runtime or {}).get("publication_reconciliation")
+            head_moved = (publication_check.get("head_moved")
+                          if isinstance(publication_check, dict)
+                          and isinstance(publication_check.get("head_moved"), bool) else None)
+            head_check = (publication_check.get("pull_request_head_state")
+                          if isinstance(publication_check, dict)
+                          and isinstance(publication_check.get("pull_request_head_state"), str)
+                          else None)
+            problem = resolution_receipt_problem(
+                published, publication_check.get("pull_request_head")
+                if isinstance(publication_check, dict) else None,
+                head_moved=head_moved, head_check=head_check)
+            if problem:
+                return self.stop(problem, "BLOCKED", reported=reported,
+                                 stop_reason="publication_unverified")
         if isinstance(attempt_id, str) and (published is None
                                             or published["state"] != "published"):
             details.warnings.append(
