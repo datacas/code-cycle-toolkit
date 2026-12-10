@@ -360,6 +360,13 @@ class StageDispatch:
             try:
                 if not request or not isinstance(expected, str) or not self.api.FULL_SHA.fullmatch(expected):
                     local_head = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
+                    if role == "resolve":
+                        reported = self.api.Reported(
+                            present=reported.present, status=reported.status, payload=reported.payload,
+                            runtime={**(reported.runtime or {}), "publication_reconciliation": {
+                                "head_moved": (local_head != resolve_start_head
+                                               if resolve_start_head else None),
+                                "pull_request_head_state": "not_checked"}})
                     problem = publication_completion_problem(
                         role, expected if isinstance(expected, str) else None,
                         local_head, None, resolve_start_head, transport)
@@ -368,9 +375,24 @@ class StageDispatch:
                 try:
                     remote_head = self.api.probe_change_request(self.repo_id, request, self.cwd).head_sha
                 except self.api.CycleDriverError as error:
+                    if role == "resolve":
+                        reported = self.api.Reported(
+                            present=reported.present, status=reported.status, payload=reported.payload,
+                            runtime={**(reported.runtime or {}), "publication_reconciliation": {
+                                "head_moved": (local_head != resolve_start_head
+                                               if resolve_start_head else None),
+                                "pull_request_head_state": "unavailable"}})
                     problem = publication_completion_problem(
                         role, expected, local_head, f"unavailable: {error}", resolve_start_head, transport)
                     raise self.api.CycleDriverError(problem or str(error)) from error
+                if role == "resolve":
+                    reported = self.api.Reported(
+                        present=reported.present, status=reported.status, payload=reported.payload,
+                        runtime={**(reported.runtime or {}), "publication_reconciliation": {
+                            "head_moved": (local_head != resolve_start_head
+                                           if resolve_start_head else None),
+                            "pull_request_head": remote_head,
+                            "pull_request_head_state": "observed"}})
                 problem = publication_completion_problem(
                     role, expected, local_head, remote_head, resolve_start_head, transport)
                 if problem:

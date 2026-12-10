@@ -1764,6 +1764,13 @@ class PublicationCompletionTests(RunCycleTestCase):
         self.assertIsNone(cycle_publication.resolution_receipt_problem(
             {"state": "published"}, head, head_moved=True))
 
+        # Implement publication uses the same observed-head proof and does not
+        # turn a refused sandbox preflight into a toolkit-only veto.
+        self.assertIsNone(cycle_dispatch.publication_completion_problem(
+            role="implement", expected=head, local=head, remote=head, starting=before,
+            transport=[{"action": "preflight", "status": "refused"}],
+        ))
+
     def test_resolve_without_a_moved_head_names_the_missing_evidence(self):
         before = "a" * 40
         problem = cycle_dispatch.publication_completion_problem(
@@ -1777,13 +1784,29 @@ class PublicationCompletionTests(RunCycleTestCase):
         lines = problem.splitlines()
         self.assertEqual("publication evidence checked:", lines[1])
         self.assertTrue(all(line.startswith("- ") for line in lines[2:]), lines)
+        # A receipt alone cannot turn an unchanged-head completion into a
+        # completed publication.
+        self.assertIsNone(cycle_publication.resolution_receipt_problem(
+            {"state": "published"}, before, head_moved=False))
 
     def test_resolve_without_its_receipt_names_the_missing_evidence(self):
-        problem = cycle_publication.resolution_receipt_problem(None, "b" * 40, head_moved=True)
+        problem = cycle_publication.resolution_receipt_problem(None, "b" * 40, head_moved=None)
         self.assertIn("publication evidence checked:", problem)
-        self.assertIn("pull request head:", problem)
-        self.assertIn("resolve head movement: confirmed", problem)
+        self.assertIn("pull request head: not checked", problem)
+        self.assertIn("resolve head movement: not checked", problem)
         self.assertIn("resolution receipt: not observed", problem)
+
+    def test_resolve_receipt_diagnostic_reports_observed_head_movement(self):
+        moved = cycle_publication.resolution_receipt_problem(None, "b" * 40, head_moved=True)
+        unchanged = cycle_publication.resolution_receipt_problem(None, "a" * 40, head_moved=False)
+        self.assertIn("resolve head movement: confirmed", moved)
+        self.assertIn("resolve head movement: not confirmed", unchanged)
+        observed = cycle_publication.resolution_receipt_problem(
+            None, "b" * 40, head_moved=True, head_check="observed")
+        unavailable = cycle_publication.resolution_receipt_problem(
+            None, None, head_moved=None, head_check="unavailable")
+        self.assertIn("pull request head: observed:", observed)
+        self.assertIn("pull request head: unavailable", unavailable)
 
 
 class ImplementationForecastTests(RunCycleTestCase):

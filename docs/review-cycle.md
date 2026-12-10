@@ -629,12 +629,14 @@ Before the loop, an [issue review](#issue-review-before-implementation) can stop
 
 **A finding survives a claimed fix** when a resolution publishes its ID as `resolved` or `not_applicable` and the next review reopens it as `open` (`still_open` in a rereview's result). The claim is the status, never the disposition: a finding triaged `valid` and left `open` is no claim; one triaged `incorrect` and published `not_applicable` is one. Each claim is judged by the next review only, and within one run the last header for an ID is its position. These do not count:
 
-An ordinary comment-only resolution leaves HEAD unchanged, so the native loop
-stops with `no_progress` before another review can judge its claims. Publishing
-`not_applicable` after triaging a finding `incorrect` does not bypass that guard
-or remove the reviewed blocks. A later automatic resume recognizes the
-resolution receipt as progress and dispatches the rereview that can judge its
-claims; no survival is counted without a subsequent readable review rejection.
+An ordinary comment-only resolution leaves HEAD unchanged. A resolve stage
+that reports completion is accepted only when publication evidence confirms a
+moved head and the attempt's receipt; a receipt without a head change remains
+`BLOCKED`. Publishing `not_applicable` after triaging a finding `incorrect` does
+not bypass that evidence requirement or remove the reviewed blocks. For an
+eligible missing-result attempt, the recovery path can still recognize its
+published receipt and dispatch rereview; no survival is counted without a
+subsequent readable review rejection.
 
 | Sequence | Why not |
 |---|---|
