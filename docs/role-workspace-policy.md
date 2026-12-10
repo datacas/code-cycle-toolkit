@@ -366,6 +366,16 @@ failed check, essential or unknown denial, environment blocker, or disagreement
 among the observed heads still stops the cycle. Reconciled refusals are retained
 as warnings and are not added to the pending decisions record.
 
+For a resolve result that reports completion, a refused or missing sandbox preflight does not
+override matching reported, local and pull request heads. The resolve head must
+have moved from its pre-stage head, and the runtime must observe that attempt's
+resolution receipt before accepting the agent-reported `RESOLVED` status. An
+unchanged head or missing receipt remains `BLOCKED`. The existing #523
+reconciliation for a stopped result keeps its own completion rules. Stops list
+each checked publication item on its own line, including the head agreement,
+head movement and receipt state; refused inspection commands do not replace
+this evidence.
+
 The decision and its evidence are recorded in the [cycle journal](instrumentation.md#reconciling-a-blocked-publishing-stage-364).
 
 ---

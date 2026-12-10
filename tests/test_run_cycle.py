@@ -33,6 +33,7 @@ import executors as ex  # noqa: E402
 import grants  # noqa: E402
 import cycle  # noqa: E402
 import cycle_dispatch  # noqa: E402
+import cycle_publication  # noqa: E402
 import prepared_publication  # noqa: E402
 import review_contract as contract  # noqa: E402
 import router  # noqa: E402
@@ -1751,6 +1752,38 @@ class PublicationCompletionTests(RunCycleTestCase):
             self.assertIn("upload unconfirmed", report.explain())
             self.assertFalse(reviewer.dispatched)
             self.assertEqual(new, fixture.git(checkout, "rev-parse", "HEAD"))
+
+    def test_resolve_publication_evidence_does_not_require_sandbox_preflight(self):
+        before, head = "a" * 40, "b" * 40
+        problem = cycle_dispatch.publication_completion_problem(
+            role="resolve", expected=head, local=head, remote=head, starting=before,
+            transport=[{"action": "preflight", "status": "refused",
+                        "refused_commands": ["gh pr view", "gh run view", "grep | head"]}],
+        )
+        self.assertIsNone(problem)
+        self.assertIsNone(cycle_publication.resolution_receipt_problem(
+            {"state": "published"}, head, head_moved=True))
+
+    def test_resolve_without_a_moved_head_names_the_missing_evidence(self):
+        before = "a" * 40
+        problem = cycle_dispatch.publication_completion_problem(
+            role="resolve", expected=before, local=before, remote=before, starting=before,
+            transport=[{"action": "preflight", "status": "refused"}],
+        )
+        self.assertIsNotNone(problem)
+        self.assertIn("publication evidence checked:", problem)
+        self.assertIn("resolve head: unchanged", problem)
+        self.assertIn("resolution receipt: not checked", problem)
+        lines = problem.splitlines()
+        self.assertEqual("publication evidence checked:", lines[1])
+        self.assertTrue(all(line.startswith("- ") for line in lines[2:]), lines)
+
+    def test_resolve_without_its_receipt_names_the_missing_evidence(self):
+        problem = cycle_publication.resolution_receipt_problem(None, "b" * 40, head_moved=True)
+        self.assertIn("publication evidence checked:", problem)
+        self.assertIn("pull request head:", problem)
+        self.assertIn("resolve head movement: confirmed", problem)
+        self.assertIn("resolution receipt: not observed", problem)
 
 
 class ImplementationForecastTests(RunCycleTestCase):
@@ -4721,8 +4754,18 @@ class MergeabilityCycleTests(RunCycleTestCase):
                 rows = self.store.rows(repo_id)
                 for dispatch in rows:
                     payload = dispatch["payload"]
-                    if payload.get("record_kind") != "dispatch" \
-                            or dispatch["role"] not in {"review", "rereview"}:
+                    if payload.get("record_kind") != "dispatch":
+                        continue
+                    if dispatch["role"] == "resolve":
+                        value = {"schema": 2, "repo": repo_id, "change_request_id": "74",
+                                 "stage": "resolve", "attempt_id": payload.get("dispatch_attempt_id"),
+                                 "head_sha": new_head, "status": "RESOLVED",
+                                 "finding_outcomes": [{"id": "REV-001", "status": "resolved"}]}
+                        evidence.append(contract.ProviderComment(
+                            author="reviewer", id=str(dispatch["id"]),
+                            body="<!-- code-cycle-stage " + json.dumps(value) + " -->"))
+                        continue
+                    if dispatch["role"] not in {"review", "rereview"}:
                         continue
                     verdict = next((row for row in rows
                                     if row["role"] == dispatch["role"]

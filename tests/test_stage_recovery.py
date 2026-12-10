@@ -120,7 +120,14 @@ class StageRecoveryTests(RunCycleTestCase):
             prompts.append(task)
             if not rounds:
                 return self.publish(task, "resolve")
-            return block("RESOLVED", finding_outcomes=[{'id': 'REV-001', 'status': 'resolved'}])
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-m", "resolve again"],
+                           cwd=self.checkout, check=True, capture_output=True)
+            self.head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=self.checkout, text=True).strip()
+            self.publish(task, "resolve")
+            return block("RESOLVED", head_sha=self.head,
+                         finding_outcomes=[{'id': 'REV-001', 'status': 'resolved'}])
         def reviewer(task):
             rounds.append(task)
             return block("CHANGES_REQUESTED" if len(rounds) == 1 else "APPROVED", head_sha=self.head,

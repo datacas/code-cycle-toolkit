@@ -457,16 +457,22 @@ class ResolveKeepsItsSingleReadTests(RunCycleTestCase):
         remote = DelayedRemote(th.CLAIMED)
         sleeps: list[float] = []
 
+        class Publishing(Scripted):
+            def dispatch(self, target, task, **kwargs):
+                attempt = re.search(r"Runtime attempt_id: ([^. ]+)\.", task).group(1)
+                remote.items.append(th.comment(40, "triage", 2, "resolved",
+                                               extra=th._receipt(attempt)))
+                return super().dispatch(target, task, **kwargs)
+
         report = self.run_cycle(
-            Scripted("codex", resolutions=[th.claimed()]),
+            Publishing("codex", resolutions=[th.claimed()]),
             Scripted("claude", reviews=[APPROVED]), start_from="resolve",
             change_request_id=REQUEST, history_remote=remote,
             trusted_authors=("reviewer",), publication_sleep=sleeps.append)
 
         # Only the rereview that follows is re-read; the resolve stage is not.
         self.assertEqual([1.0, 2.0, 4.0], sleeps)
-        (warning,) = [w for w in report.stage_details[0].warnings if "not observed" in w]
-        self.assertNotIn("re-reads", warning)
+        self.assertFalse([w for w in report.stage_details[0].warnings if "not observed" in w])
         self.assertEqual("resolve", report.stages[0].role)
 
 
