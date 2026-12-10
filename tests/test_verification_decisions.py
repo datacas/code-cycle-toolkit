@@ -302,6 +302,7 @@ class VerificationDecisionsTests(unittest.TestCase):
         self.assertIn("**`accept`**", documentation)
         self.assertIn("**`outside`**", documentation)
         self.assertIn("**deny**", documentation)
+        self.assertIn("that reset is recomputed\nfrom evidence for the current head", documentation)
         self.assertIn("`HUMAN_INTERVENTION` with `stop_reason=verification_unverified`", documentation)
         self.assertGreaterEqual(documentation.count(
             "`VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`"), 2)
