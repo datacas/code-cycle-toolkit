@@ -76,6 +76,7 @@ class PlanRuntime:
     plan_store: Any = None
     recorded_commands: Any = None
     plan_conclusion: str | None = None
+    plan_conclusion_reset: bool = False
     #: The command timeout of the configured checks (#377); the session overrides them.
     verification_timeout_seconds: int = 600
     check_timeouts: tuple[tuple[str, int], ...] = ()
@@ -115,6 +116,7 @@ class PlanRuntime:
         self.plan_store = self.api.CycleHistoryStore(self.telemetry.path)
         self.recorded_commands = set()
         self.plan_conclusion = None
+        self.plan_conclusion_reset = False
         self.verification_retry = False
         if self.start_from == "implement" and not self.continue_work:
             if self.execution_plan.stage("issue_review").selected:
@@ -138,7 +140,8 @@ class PlanRuntime:
         self.execution_plan = replace(self.execution_plan,
             verification=self.state.verification_plan,
             head_sha=self.plan_head,
-            metadata={"verification_conclusion": self.plan_conclusion})
+            metadata={"verification_conclusion": self.plan_conclusion,
+                      "verification_conclusion_reset": self.plan_conclusion_reset})
         self.execution_plan.validate()
         self.execution_plan, self.plan_receipt = persist_plan(
             self.execution_plan, self.plan_store, cycle_id=self.recorder.cycle_id,
@@ -204,6 +207,18 @@ class PlanRuntime:
                         for stage in self.execution_plan.stages))
                 self.state.verification_plan = recovered.verification
                 self.plan_conclusion = recovered.metadata.get("verification_conclusion")
+                self.plan_conclusion_reset = recovered.metadata.get("verification_conclusion_reset") is True
+                if (not self.plan_conclusion_reset and "verification_conclusion_reset" not in recovered.metadata
+                        and self.plan_conclusion == "not_verified" and recovered.verification is not None):
+                    # Older plans did not persist why not_verified was stored.
+                    # Prior-head results plus complete passing evidence on the
+                    # recorded head identify the head-move reset case.
+                    required = [check for check in recovered.verification.checks if check.required]
+                    has_prior_head = any(result.head_sha != self.plan_head
+                                         for result in recovered.verification.results)
+                    self.plan_conclusion_reset = bool(required and has_prior_head and all(
+                        recovered.verification.current(check.id, self.plan_head or "") == "pass"
+                        for check in required))
                 self.verification_resume = (
                     self.start_from in self.api.RESUMES and record["stop_reason"] == "verification_unverified"
                     and same_policy
@@ -345,6 +360,7 @@ class PlanRuntime:
         if observed is not None and observed != self.plan_head:
             self.plan_head = observed
             self.plan_conclusion = "not_verified"
+            self.plan_conclusion_reset = True
             self.execution_plan = invalidate_head(self.execution_plan, observed)
         plan = self.execution_plan
         stage = plan.stage(role)
@@ -393,6 +409,7 @@ class PlanRuntime:
                     raise ContractError("reported evidence does not match the workspace HEAD")
             if self.plan_head and head != self.plan_head:
                 self.plan_conclusion = "not_verified"
+                self.plan_conclusion_reset = True
                 self.execution_plan = invalidate_head(self.execution_plan, head)
             self.plan_head = head
         conclusion = self.api._legacy_tests(test_payload).get("verification")
@@ -405,6 +422,7 @@ class PlanRuntime:
             if not (unexecuted and conclusion == "not_verified"
                     and self.plan_conclusion in {"verified", "verified_with_reservations"}):
                 self.plan_conclusion = conclusion
+                self.plan_conclusion_reset = False
         stage = self.execution_plan.stage(role)
         # Functional outcomes remain separate from transport completion.
         stages = tuple(replace(item, state=ExecutionState.COMPLETED,
@@ -428,8 +446,8 @@ class PlanRuntime:
         security = self.execution_plan.stage("security")
         if (self.plan_managed and security.selected
                 and security.state is not ExecutionState.COMPLETED):
-            return self.stop("required security verification remains unverified",
-                             stop_reason="verification_unverified")
+            return self.stop_verification_incomplete(
+                "required security audit has not completed", "Run the required security audit")
         current_head: str = head or self.plan_head or ""
         if self.execution_plan.execution_profile == "hotfix":
             problem = hotfix_problem(plan, current_head)
@@ -440,19 +458,48 @@ class PlanRuntime:
                 if self.api._git_line(self.cwd, ["merge-base", before.head_sha, current_head], 30) != before.head_sha:
                     problem = "test_first_commit_unverified"
             if problem:
-                return self.stop(f"Hotfix proof is incomplete: {problem}",
+                return self.stop_verification_incomplete(
+                    f"hotfix proof is incomplete: {problem}",
+                    "Add the missing hotfix verification checks",
                     stop_reason="needs_refinement" if problem == "missing_checks" else "verification_unverified")
         if plan is None:
             if self.plan_managed and self.execution_plan.objective != "local_change":
-                return self.stop("required verification has no recoverable check plan",
-                                 stop_reason="verification_unverified")
+                return self.stop_verification_incomplete(
+                    "required verification has no recoverable check plan",
+                    "Restore the frozen verification plan")
             return None
         required = [check for check in plan.checks if check.required]
         if self.plan_conclusion == "failed" or any(plan.current(check.id, current_head) == "fail" for check in required):
             return self.stop("a required verification check failed", stop_reason="stage_not_completed")
-        if plan.cap(self.plan_conclusion or "verified", current_head) == "not_verified":
+        conclusion = self.plan_conclusion or "verified"
+        # A head move writes not_verified as a reset marker. Once every required
+        # check and criterion is verified on the current head, recompute that
+        # synthetic conclusion from the current-head evidence. Real failures,
+        # unverified results and coverage gaps still cap the result below.
+        if (conclusion == "not_verified" and self.plan_conclusion_reset
+                and plan.cap("verified", current_head) == "verified"):
+            conclusion = "verified"
+            self.plan_conclusion = conclusion
+            self.plan_conclusion_reset = False
+        if plan.cap(conclusion, current_head) == "not_verified":
             return self.verification_decision(current_head, final_approval=final_approval)
         return None
+
+    def stop_verification_incomplete(self: Any, cause: str, answer: str,
+                                     *, stop_reason: str = "verification_unverified"):
+        """Stop with a concrete cause and an actionable verification answer."""
+        head = self.plan_head or ""
+        key = "verification:" + hashlib.sha256(json.dumps(
+            {"head": head, "cause": cause}, sort_keys=True).encode()).hexdigest()
+        self.report.verification_questions = [{
+            "id": key,
+            "prompt": f"Verification cannot continue because {cause}. {answer}?",
+            "options": [answer],
+            "recommended": answer,
+            "blocks": [cause],
+        }]
+        return self.stop(f"Verification remains incomplete because {cause}; {answer}.",
+                         stop_reason=stop_reason)
 
     def verification_decision(self: Any, head: str, *, final_approval: bool = False):
         """Ask once per check/HEAD/cause/conditions; acceptance grants no evidence."""
@@ -497,7 +544,18 @@ class PlanRuntime:
                 if accepted:
                     self.report.pending_verification = accepted
                     return None
-            return self.stop("verification coverage remains incomplete", stop_reason="verification_unverified")
+            uncovered = [criterion for criterion in plan.criterion_ids
+                         if not any(criterion in check.criteria for check in plan.checks if check.required)]
+            if uncovered:
+                cause = "acceptance criteria have no required check: " + ", ".join(uncovered)
+                answer = "Add required checks for the named criteria"
+            elif plan.criteria.status != "evaluable":
+                cause = f"acceptance criteria are {plan.criteria.status}: {plan.criteria.reason or 'coverage is unavailable'}"
+                answer = "Restore evaluable acceptance criteria and their required checks"
+            else:
+                cause = f"no required check has a current result for head {head}"
+                answer = "Run the frozen required checks on this head"
+            return self.stop_verification_incomplete(cause, answer)
         rows = journal_events(self.telemetry.path, self.repo_id, task_id=self.task_id,
                               kinds=("decision_asked", "decision_answered"))
         self.report.pending_verification = []
@@ -573,7 +631,8 @@ class PlanRuntime:
                 "recommended": "Accept as not_verified", "blocks": [check.id]}]
             answers = ("KEY=accept or KEY=outside" if outside_available else "KEY=accept")
             return self.stop(
-                f"Required check {check.id} remains not_verified on {head}; decision {key} is pending. "
+                f"Required check {check.id} remains not_verified on {head} because {cause}; "
+                  f"decision {key} is pending. "
                   f"Answer with --verification-answer {answers}; unchanged resumes stay stopped.",
                 stop_reason="verification_unverified")
         return None

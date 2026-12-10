@@ -98,6 +98,54 @@ class VerificationDecisionsTests(unittest.TestCase):
         self.assertEqual(accepted.report.pending_verification[0]["decision"], "accept")
         self.assertEqual(accepted.report.pending_verification[0]["head_sha"], self.head)
 
+    def test_barrier_recomputes_stale_not_verified_conclusion_from_current_head_passes(self):
+        passed = VerificationPlan(
+            self.plan.criteria, (self.check,),
+            (CheckResult(self.check.id, self.head, "pass", ({"exit_code": 0, "executed": 1},)),),
+        )
+        session = self.session(passed)
+        session.plan_conclusion = "not_verified"
+        session.plan_conclusion_reset = True
+        session.plan_head = self.head
+        session.execution_plan = replace(session.execution_plan, verification=passed)
+
+        self.assertIsNone(session.verification_barrier())
+        session.stop.assert_not_called()
+
+    def test_barrier_names_uncovered_criterion_and_offers_an_answer(self):
+        coverage_gap = VerificationPlan(
+            Criteria("github", "b" * 64, "evaluable", ("works", "missing")),
+            (self.check,),
+            (CheckResult(self.check.id, self.head, "pass", ({"exit_code": 0, "executed": 1},)),),
+        )
+        session = self.session(coverage_gap)
+        session.plan_conclusion = "not_verified"
+        session.plan_head = self.head
+        session.execution_plan = replace(session.execution_plan, verification=coverage_gap)
+
+        self.assertEqual("stopped", session.verification_barrier())
+        self.assertIn("AC-2", session.stop.call_args.args[0])
+        self.assertEqual("verification_unverified", session.stop.call_args.kwargs["stop_reason"])
+        self.assertTrue(session.report.verification_questions)
+        self.assertTrue(session.report.verification_questions[0]["options"])
+
+    def test_barrier_keeps_current_head_unverified_and_failed_checks_blocking(self):
+        for result, expected_reason in (("unverified", "verification_unverified"),
+                                        ("fail", "stage_not_completed")):
+            with self.subTest(result=result):
+                plan = VerificationPlan(self.plan.criteria, (self.check,),
+                    (CheckResult(self.check.id, self.head, result, cause="environment"),))
+                session = self.session(plan)
+                session.plan_conclusion = "not_verified"
+                session.plan_head = self.head
+                session.execution_plan = replace(session.execution_plan, verification=plan)
+
+                self.assertEqual("stopped", session.verification_barrier())
+                self.assertEqual(expected_reason, session.stop.call_args.kwargs["stop_reason"])
+                if result == "unverified":
+                    self.assertIn("environment", session.stop.call_args.args[0])
+                    self.assertTrue(session.report.verification_questions[0]["options"])
+
     def test_changed_head_or_check_invalidates_answer(self):
         session = self.session()
         session.verification_decision(self.head)
