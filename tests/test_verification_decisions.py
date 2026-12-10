@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from cycle_plan import PlanRuntime
@@ -31,6 +31,8 @@ class VerificationDecisionsTests(unittest.TestCase):
 
     def session(self, plan=None, timeout=600, answers=None):
         runtime = PlanRuntime()
+        runtime.api = SimpleNamespace(_git_line=Mock(return_value=self.head),
+                                      subprocess=SimpleNamespace(SubprocessError=Exception))
         runtime.state = SimpleNamespace(verification_plan=plan or self.plan)
         runtime.execution_plan = replace(build_plan(resolve_execution(ExecutionSettings(), ExecutionSettings()),
             repository="owner/repo", work_item="414", signals=PlanSignals()), verification=runtime.state.verification_plan)
@@ -120,9 +122,79 @@ class VerificationDecisionsTests(unittest.TestCase):
         session = self.session()
         session.verification_decision(self.head)
         key = session.report.verification_questions[0]["id"]
+        self.assertEqual(session.report.verification_questions[0]["options"], ["Accept as not_verified"])
         session = self.session(answers={key: "outside"})
         self.assertEqual(session.verification_decision(self.head), "stopped")
-        self.assertIn("unavailable", session.stop.call_args.args[0])
+        self.assertIn("outside-stage verification is unavailable", session.stop.call_args.args[0])
+
+    def test_outside_option_is_offered_when_cycle_workspace_is_available(self):
+        session = self.session()
+        session.cwd = "/cycle/workspace"
+        session.verification_decision(self.head)
+        self.assertEqual(session.report.verification_questions[0]["options"],
+                         ["Accept as not_verified", "Run the frozen check"])
+
+    def test_outside_answer_runs_frozen_check_and_records_result(self):
+        session = self.session()
+        session.cwd = "/cycle/workspace"
+        session.run_outside_verification = Mock(return_value=None)
+        session.verification_barrier = Mock(return_value=None)
+        session.verification_decision(self.head)
+        key = session.report.verification_questions[0]["id"]
+        session = self.session(answers={key: "outside"})
+        session.cwd = "/cycle/workspace"
+        session.run_outside_verification = Mock(return_value=None)
+        session.verification_barrier = Mock(return_value=None)
+        self.assertIsNone(session.verification_decision(self.head))
+        session.run_outside_verification.assert_called_once()
+        args = session.run_outside_verification.call_args.args
+        self.assertEqual((args[0].id, args[1], args[3]), (self.check.id, self.head, key))
+
+    def test_outside_answer_is_invalidated_by_head_or_check_change(self):
+        session = self.session()
+        session.cwd = "/cycle/workspace"
+        session.verification_decision(self.head)
+        key = session.report.verification_questions[0]["id"]
+        self.session(answers={key: "outside"}).verification_decision(self.head)
+        changed = replace(self.plan, checks=(replace(self.check, command="python3 -m unittest tests"),))
+        for plan, head in ((changed, self.head), (self.plan, "c" * 40)):
+            runtime = self.session(plan)
+            runtime.cwd = "/cycle/workspace"
+            runtime.verification_answers = {key: "outside"}
+            runtime.run_outside_verification = Mock()
+            runtime.verification_decision(head)
+            runtime.run_outside_verification.assert_not_called()
+
+    def test_outside_execution_records_exit_status_and_failure_output(self):
+        for returncode, expected in ((0, "pass"), (1, "fail")):
+            with self.subTest(returncode=returncode):
+                session = self.session()
+                session.cwd = "/cycle/workspace"
+                outside = Path(self.temp.name) / f"outside-{returncode}"
+                outside.mkdir()
+                session.api = SimpleNamespace(
+                    _git_line=Mock(return_value=self.head),
+                    tempfile=SimpleNamespace(mkdtemp=Mock(return_value=str(outside))),
+                    Path=Path,
+                    subprocess=SimpleNamespace(
+                        run=Mock(return_value=SimpleNamespace(returncode=returncode,
+                            stdout="test output", stderr="detail")),
+                        SubprocessError=Exception),
+                    _remove_workspace=Mock())
+                session.plan_head = self.head
+                session.save_plan = Mock()
+                with patch("executors._git_output", side_effect=lambda _cwd, *args, **_kwargs:
+                           self.head if args[:2] == ("rev-parse", "HEAD") else ""):
+                    result = session.run_outside_verification(
+                        self.check, self.head, "environment", "verification:key", {})
+                self.assertIsNone(result, session.stop.call_args)
+                result = session.state.verification_plan.results[-1]
+                self.assertEqual(result.result, expected)
+                self.assertEqual(result.evidence[0]["exit_code"], returncode)
+                self.assertEqual(result.evidence[0]["output"], "test outputdetail")
+                session.api.subprocess.run.assert_called_once_with(
+                    ["python3", "-m", "unittest"], cwd=unittest.mock.ANY,
+                    capture_output=True, text=True, timeout=600, check=False)
 
     def test_timeout_records_command_limit_and_evidence(self):
         session = self.session()
