@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -43,6 +44,7 @@ class StageRecoveryTests(RunCycleTestCase):
         self.head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.checkout, text=True).strip()
         self.fixture = self.root / "provider.json"
         self.comments = []
+        self.fail_pr_view = False
         self.save()
         binary = self.root / "gh"
         binary.write_text(
@@ -50,8 +52,12 @@ class StageRecoveryTests(RunCycleTestCase):
             "d=json.load(open(os.environ['RECOVERY_FIXTURE']))\n"
             "a=sys.argv[1:]\n"
             "if a[:2]==['pr','list']: print(json.dumps([{'number':4}]))\n"
-            "elif a[:2]==['pr','view']: print(json.dumps({'number':4,'state':'OPEN','headRefOid':d['head']}))\n"
-            "elif a[:2]==['api','graphql']: print(json.dumps({'data':{'repository':{'pullRequest':"
+            "elif a[:2]==['pr','view']:\n"
+            " if d.get('fail_pr_view'): sys.exit(1)\n"
+            " print(json.dumps({'number':4,'state':'OPEN','headRefOid':d['head']}))\n"
+            "elif a[:2]==['api','graphql']:\n"
+            " if d.get('fail_pr_view'): sys.exit(1)\n"
+            " print(json.dumps({'data':{'repository':{'pullRequest':"
             "{'headRefOid':d['head'],'comments':{'totalCount':len(d['comments']),'nodes':[]}}}}}))\n"
             "elif a[0]=='api': print(json.dumps([d['comments']]))\n"
             "else: sys.exit(2)\n"
@@ -64,7 +70,8 @@ class StageRecoveryTests(RunCycleTestCase):
         self.receipt = None
 
     def save(self):
-        self.fixture.write_text(json.dumps({"head": self.head, "comments": self.comments}))
+        self.fixture.write_text(json.dumps({"head": self.head, "comments": self.comments,
+                                           "fail_pr_view": self.fail_pr_view}))
 
     def publish(self, task, role, **changes):
         attempt = re.search(r"Runtime attempt_id: ([^. ]+)\.", task).group(1)
@@ -79,7 +86,7 @@ class StageRecoveryTests(RunCycleTestCase):
         self.save()
         return "Work published; structured result omitted."
 
-    def execute(self, coder, reviewer=None, **kwargs):
+    def execute(self, coder, reviewer=None, worker_type=Worker, **kwargs):
         class Checks:
             def pull(self, *_):
                 return rc.ci_gate.PullState(
@@ -88,9 +95,90 @@ class StageRecoveryTests(RunCycleTestCase):
         self_outer = self
         kwargs.setdefault("ci_checks", Checks())
         kwargs.setdefault("change_bases", ("HEAD",))
-        return self.run_cycle(Worker("codex", coder), Worker("claude", reviewer or (
+        return self.run_cycle(worker_type("codex", coder), Worker("claude", reviewer or (
             lambda task: block("APPROVED", head_sha=self.head, verified_findings=[]))),
             cwd=str(self.checkout), code_host="github", trusted_authors=("trusted",), **kwargs)
+
+    def test_completed_resolve_survives_refused_sandbox_preflight(self):
+        before = self.head
+        bare = self.root / "remote.git"
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(bare)],
+                       cwd=self.checkout, check=True, capture_output=True)
+        subprocess.run(["git", "push", "-u", "origin", "task-174"],
+                       cwd=self.checkout, check=True, capture_output=True)
+        subprocess.run(["git", "--git-dir", str(bare), "symbolic-ref", "HEAD",
+                        "refs/heads/task-174"], check=True, capture_output=True)
+
+        class RefusedPreflightWorker(Worker):
+            def dispatch(inner, target, task, **kw):
+                result = super().dispatch(target, task, **kw)
+                if "cc-resolve-comments" not in task:
+                    return result
+                return replace(result, artifacts={**result.artifacts, "publication_transport": [{
+                    "action": "preflight", "status": "refused", "refused_commands": [
+                        "gh pr view 4 --json headRefOid", "gh run view 17", "grep -n match | head"]
+                }]})
+
+        def resolver(task):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-m", "resolve fix"],
+                           cwd=self.checkout, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "task-174"],
+                           cwd=self.checkout, check=True, capture_output=True)
+            self.head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=self.checkout, text=True).strip()
+            self.publish(task, "resolve")
+            return block("RESOLVED", head_sha=self.head,
+                         finding_outcomes=[{"id": "REV-001", "status": "resolved"}])
+
+        report = self.execute(
+            resolver,
+            lambda task: block("APPROVED", head_sha=self.head,
+                               verified_findings=[{"id": "REV-001", "status": "resolved"}]),
+            worker_type=RefusedPreflightWorker, start_from="resolve", change_request_id="4")
+        self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
+        self.assertEqual("RESOLVED", report.stage_details[0].status)
+        self.assertNotEqual(before, self.head)
+        self.assertEqual(self.head, subprocess.check_output(
+            ["git", "rev-parse", "refs/heads/task-174"], cwd=bare, text=True).strip())
+        self.assertEqual(self.head, self.receipt["head_sha"])
+        self.assertIn(self.receipt["attempt_id"], self.comments[-1]["body"])
+
+    def test_failed_runtime_pr_probe_reports_unavailable_head(self):
+        bare = self.root / "remote.git"
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(bare)],
+                       cwd=self.checkout, check=True, capture_output=True)
+        subprocess.run(["git", "push", "-u", "origin", "task-174"],
+                       cwd=self.checkout, check=True, capture_output=True)
+        subprocess.run(["git", "--git-dir", str(bare), "symbolic-ref", "HEAD",
+                        "refs/heads/task-174"], check=True, capture_output=True)
+
+        def resolver(task):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-m", "resolve fix"],
+                           cwd=self.checkout, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "task-174"],
+                           cwd=self.checkout, check=True, capture_output=True)
+            self.head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=self.checkout, text=True).strip()
+            self.publish(task, "resolve")
+            self.fail_pr_view = True
+            self.save()
+            return block("RESOLVED", head_sha=self.head,
+                         finding_outcomes=[{"id": "REV-001", "status": "resolved"}])
+
+        report = self.execute(
+            resolver,
+            lambda task: block("APPROVED", head_sha=self.head,
+                               verified_findings=[{"id": "REV-001", "status": "resolved"}]),
+            start_from="resolve", change_request_id="4")
+        self.assertNotEqual(rc.APPROVED_END, report.status)
+        self.assertEqual("the resolve reported BLOCKED", report.stopped_because)
+        failed_probe = subprocess.run(["gh", "api", "graphql"], cwd=self.checkout,
+                                      check=False, capture_output=True, text=True)
+        self.assertEqual(1, failed_probe.returncode)
 
     def test_missing_implementation_advances_only_to_structured_review(self):
         report = self.execute(lambda task: self.publish(task, "implement"))
@@ -120,7 +208,14 @@ class StageRecoveryTests(RunCycleTestCase):
             prompts.append(task)
             if not rounds:
                 return self.publish(task, "resolve")
-            return block("RESOLVED", finding_outcomes=[{'id': 'REV-001', 'status': 'resolved'}])
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-m", "resolve again"],
+                           cwd=self.checkout, check=True, capture_output=True)
+            self.head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=self.checkout, text=True).strip()
+            self.publish(task, "resolve")
+            return block("RESOLVED", head_sha=self.head,
+                         finding_outcomes=[{'id': 'REV-001', 'status': 'resolved'}])
         def reviewer(task):
             rounds.append(task)
             return block("CHANGES_REQUESTED" if len(rounds) == 1 else "APPROVED", head_sha=self.head,

@@ -546,14 +546,25 @@ class ResumedCycleTests(RunCycleTestCase):
     def test_a_second_resume_reads_the_verified_local_history(self) -> None:
         remote = FakeRemote(SURVIVED_ONCE)
         approved = [rereview("APPROVED", "b" * 40, REV_001="resolved")]
-        self.resume(remote, resolutions=[claimed()], reviews=approved)
-        self.assertEqual([None], remote.fetches)
+        attempts: list[str] = []
 
-        report = self.resume(remote, resolutions=[claimed()], reviews=approved)
+        class Publishing(Scripted):
+            def spoken(self, task):
+                attempt = re.search(r"Runtime attempt_id: ([^. ]+)\.", task).group(1)
+                attempts.append(attempt)
+                remote.items.append(comment(40 + len(attempts), "triage", 2, "resolved",
+                                            extra=_receipt(attempt)))
+                return super().spoken(task)
 
-        # The seeded survival still contests the finding, with no fetch at all.
-        self.assertEqual([None], remote.fetches)
-        (prompt,) = self.resolve_prompts()
+        coder = Publishing("codex", resolutions=[claimed()])
+        self.resume(remote, coder=coder, reviews=approved)
+        self.assertEqual([None, _time(30)], remote.fetches)
+
+        report = self.resume(remote, coder=coder, reviews=approved)
+
+        # Each new resolve receipt is the only comment fetched after the initial sync.
+        self.assertEqual([None, _time(30), _time(41)], remote.fetches)
+        prompt = self.resolve_prompts()[-1]
         self.assertIn("survived a claimed fix", prompt)
         self.assertEqual(rc.APPROVED_END, report.status)
 
@@ -630,14 +641,9 @@ class ResumedCycleTests(RunCycleTestCase):
         report = self.resume(remote, resolutions=[claimed()], reviews=[APPROVED])
         (lost,) = [item["attempt_id"] for item in
                    self.history().pending_publications(REPO, REQUEST, "resolve")]
-        self.assertTrue([w for w in report.stage_details[0].warnings
-                         if lost in w and "not observed" in w])
-
-        self.resume(remote, resolutions=[claimed()], reviews=[APPROVED])
-
-        (prompt,) = self.resolve_prompts()
-        self.assertIn(lost, prompt)
-        self.assertIn("instead of posting a new one", prompt)
+        self.assertEqual("BLOCKED", report.status)
+        self.assertIn("resolution receipt: not observed", report.stopped_because)
+        self.assertIn(lost, self.resolve_prompts()[0])
 
     def test_an_unusable_database_falls_back_to_the_comments(self) -> None:
         remote = FakeRemote(SURVIVED_ONCE)

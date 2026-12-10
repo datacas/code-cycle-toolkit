@@ -50,6 +50,23 @@ class CapabilityParityAuditTests(unittest.TestCase):
                       rows(section(cls.audit, "Vetoes: conversion and parity baseline"))}
         cls.children = {row[0]: row for row in rows(section(cls.audit, "Child issues"))}
 
+    def test_pa36_extends_the_existing_stage_reconciliation_audit_row(self) -> None:
+        pa36 = [row for row in rows(section(self.audit, "Inventory")) if row[0] == "PA-36"]
+        self.assertEqual(1, len(pa36))
+        self.assertIn("#534", pa36[0][1])
+        self.assertIn("attempt receipt to be observed", pa36[0][1])
+        self.assertIn("completed implement and resolve results", pa36[0][1])
+        self.assertIn("PR-head and movement checks", pa36[0][1])
+
+        policy = " ".join((ROOT / "docs" / "role-workspace-policy.md")
+                          .read_text(encoding="utf-8").split())
+        self.assertIn("completed `implement` or `resolve` result", policy)
+        self.assertIn("resolve also requires its head to have moved", policy)
+        self.assertIn("each checked publication item on its own line", policy)
+
+        recovery = (ROOT / "docs" / "review-cycle.md").read_text(encoding="utf-8")
+        self.assertIn("a receipt without a head change remains", recovery)
+
     def test_the_rule_is_mandatory_in_agents_and_its_owning_page(self) -> None:
         agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         page = section((ROOT / "docs" / "host-permissions.md").read_text(encoding="utf-8"),

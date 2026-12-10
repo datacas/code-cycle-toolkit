@@ -31,6 +31,50 @@ def quota_exhausted_everywhere(outcome) -> bool:
         getattr(result, "failure_code", None) == "quota" for _, result in attempts)
 
 
+def publication_completion_problem(role: str, expected: str | None, local: str | None,
+                                   remote: str | None, starting: str | None = None,
+                                   transport: list[dict[str, Any]] | None = None) -> str | None:
+    """Explain which publication evidence failed for a completed writer.
+
+    The sandbox preflight is diagnostic only once the runtime can observe the
+    published head. For resolve, the head must also have moved; its receipt is
+    checked by ``after_publication`` after this head gate.
+    """
+    preflight = next((item.get("status") for item in transport or ()
+                      if isinstance(item, dict) and item.get("action") == "preflight"), None)
+    preflight_text = str(preflight) if preflight is not None else "not reported"
+    lines = [
+        "publication evidence checked:",
+        f"- reported head: {expected or 'missing'}",
+        f"- local head: {local or 'missing'}",
+        f"- pull request head: {remote or 'missing'}",
+        f"- sandbox preflight: {preflight_text} (not publication evidence)",
+    ]
+
+    def receipt_not_checked(reason: str) -> None:
+        if role == "resolve":
+            lines.append(f"- resolution receipt: not checked because {reason}")
+
+    if not expected or not local or not remote:
+        lines.append("- head agreement: unverified; a full reported, local and pull request head is required")
+        receipt_not_checked("head agreement is missing")
+        return "upload unconfirmed:\n" + "\n".join(lines)
+    if expected != local or expected != remote:
+        lines.append("- head agreement: missing; the reported, local and pull request heads differ")
+        receipt_not_checked("head agreement is missing")
+        return "upload unconfirmed:\n" + "\n".join(lines)
+    if role == "resolve":
+        if not starting:
+            lines.append("- resolve head: pre-stage head was not observed")
+            receipt_not_checked("the pre-stage head is missing")
+            return "upload unconfirmed:\n" + "\n".join(lines)
+        if local == starting:
+            lines.append("- resolve head: unchanged from the pre-stage head")
+            receipt_not_checked("the resolve head did not move")
+            return "upload unconfirmed:\n" + "\n".join(lines)
+    return None
+
+
 class StageDispatch:
     @staticmethod
     def _question_evidence(questions: object, messages: list[str], *,
@@ -306,25 +350,53 @@ class StageDispatch:
         if (role in {"implement", "resolve"} and self.code_host == "github" and not self.local_only
                 and self.cwd and reported.completes(role, self.ci_policy)
                 and outcome.result is not None
-                and self.registry.get(outcome.result.executor).requires_publication_preflight):
+                and (role == "resolve"
+                     or self.registry.get(outcome.result.executor).requires_publication_preflight)):
             request = self.api.Reported(payload={
                 "change_request_id": reported.change_request_id or change_request_id
             }).telemetry_pull_request_id("github")
             expected = (reported.payload or {}).get("head_sha")
+            transport = (outcome.result.artifacts if outcome.result else {}).get("publication_transport")
             try:
                 if not request or not isinstance(expected, str) or not self.api.FULL_SHA.fullmatch(expected):
-                    raise self.api.CycleDriverError("publication completion requires a change request and full head SHA")
-                remote_head = self.api.probe_change_request(self.repo_id, request, self.cwd).head_sha
+                    local_head = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
+                    if role == "resolve":
+                        reported = self.api.Reported(
+                            present=reported.present, status=reported.status, payload=reported.payload,
+                            runtime={**(reported.runtime or {}), "publication_reconciliation": {
+                                "head_moved": (local_head != resolve_start_head
+                                               if resolve_start_head else None),
+                                "pull_request_head_state": "not_checked"}})
+                    problem = publication_completion_problem(
+                        role, expected if isinstance(expected, str) else None,
+                        local_head, None, resolve_start_head, transport)
+                    raise self.api.CycleDriverError(problem or "publication completion requires a change request")
                 local_head = self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30)
-                if remote_head != expected or local_head != expected:
-                    raise self.api.CycleDriverError(
-                        f"upload unconfirmed: claimed {expected}, local {local_head}, PR {remote_head}; "
-                        "retain the local commit and resume the publishing stage")
-                transport = (outcome.result.artifacts if outcome.result else {}).get("publication_transport")
-                if transport is not None and not any(
-                        item.get("action") == "preflight" and item.get("status") == "ready"
-                        for item in transport if isinstance(item, dict)):
-                    raise self.api.CycleDriverError("publication preflight inside the stage sandbox was not confirmed")
+                try:
+                    remote_head = self.api.probe_change_request(self.repo_id, request, self.cwd).head_sha
+                except self.api.CycleDriverError as error:
+                    if role == "resolve":
+                        reported = self.api.Reported(
+                            present=reported.present, status=reported.status, payload=reported.payload,
+                            runtime={**(reported.runtime or {}), "publication_reconciliation": {
+                                "head_moved": (local_head != resolve_start_head
+                                               if resolve_start_head else None),
+                                "pull_request_head_state": "unavailable"}})
+                    problem = publication_completion_problem(
+                        role, expected, local_head, f"unavailable: {error}", resolve_start_head, transport)
+                    raise self.api.CycleDriverError(problem or str(error)) from error
+                if role == "resolve":
+                    reported = self.api.Reported(
+                        present=reported.present, status=reported.status, payload=reported.payload,
+                        runtime={**(reported.runtime or {}), "publication_reconciliation": {
+                            "head_moved": (local_head != resolve_start_head
+                                           if resolve_start_head else None),
+                            "pull_request_head": remote_head,
+                            "pull_request_head_state": "observed"}})
+                problem = publication_completion_problem(
+                    role, expected, local_head, remote_head, resolve_start_head, transport)
+                if problem:
+                    raise self.api.CycleDriverError(problem)
             except self.api.CycleDriverError as error:
                 reported = self.api.Reported(present=True, status="BLOCKED", payload={
                     **(reported.payload or {}), "status": "BLOCKED", "reason": str(error),
