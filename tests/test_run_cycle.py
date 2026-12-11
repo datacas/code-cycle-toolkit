@@ -433,6 +433,118 @@ class NativeExecutionPlanTests(RunCycleTestCase):
                 self.assertIn("objective verified_change completed", report.stopped_because)
                 gate.assert_not_called()
 
+    def test_head_move_resolution_rereview_recomputes_required_check_under_both_ci_policies(self):
+        import cycle_history as ch
+        import cycle_session
+        import verification_plan as vp
+
+        old_head, new_head = "a" * 40, "b" * 40
+        command = "python3 -m unittest discover -s tests"
+        spec = replace(vp.configured_check(command, "runtime", "runtime"), criteria=("AC-1",))
+        criteria = vp.parse_criteria("github", "## Acceptance criteria\n- Fixture behaviour works")
+        execution_plan = replace(self.plan(), verification=vp.VerificationPlan(criteria, (spec,)))
+        telemetry = self.store
+
+        class Checks:
+            head = old_head
+
+            def pull(self, *_):
+                return rc.ci_gate.PullState("OPEN", self.head, "main", "task", True, "clean")
+
+            def required(self, *_):
+                return ()
+
+            def checks(self, *_):
+                return ()
+
+        class Remote:
+            def probe(self, *_):
+                return None
+
+            def comments(self, repo_id, *_args, **_kwargs):
+                rows = telemetry.rows(repo_id)
+                comments = []
+                for dispatch in rows:
+                    payload = dispatch["payload"]
+                    role = dispatch["role"]
+                    if payload.get("record_kind") != "dispatch" or role not in {
+                            "review", "rereview", "resolve"}:
+                        continue
+                    verdict = next((row for row in rows if row["role"] == role
+                        and row["payload"].get("record_kind") == "verdict"
+                        and row["payload"].get("stage_seq") == payload.get("stage_seq")), None)
+                    if role == "resolve":
+                        head, status = new_head, "RESOLVED"
+                        outcomes = [{"id": "REV-001", "status": "resolved"}]
+                    elif verdict:
+                        head = verdict["payload"].get("reviewed_head_sha") or old_head
+                        status = verdict["status"]
+                        outcomes = ([{"id": "REV-001", "status": "open"}]
+                                    if status == "CHANGES_REQUESTED" else
+                                    [{"id": "REV-001", "status": "resolved"}])
+                    else:
+                        continue
+                    value = {"schema": 2, "repo": repo_id, "change_request_id": "74",
+                        "stage": role, "attempt_id": payload.get("dispatch_attempt_id"),
+                        "head_sha": head, "status": status, "finding_outcomes": outcomes}
+                    comments.append(contract.ProviderComment(author="reviewer", id=str(dispatch["id"]),
+                        body="<!-- code-cycle-stage " + json.dumps(value) + " -->"))
+                return comments
+
+        class LifecycleAgent(Talker):
+            def __init__(inner, name, checks):
+                super().__init__(name)
+                inner.checks = checks
+
+            def spoken(inner, task):
+                if "cc-implement-issue" in task:
+                    head, status = old_head, "IMPLEMENTED"
+                    extra = {"change_request_id": "74", "tests": {"version": 2,
+                        "conclusion": "verified", "checks": [{**spec.to_dict(), "head_sha": head,
+                        "result": "pass", "evidence": [{"command": command, "exit_code": 0,
+                        "executed": 1}]}]}}
+                elif "cc-resolve-comments" in task:
+                    head, status = new_head, "RESOLVED"
+                    inner.checks.head = new_head
+                    extra = {"finding_outcomes": [{"id": "REV-001", "status": "resolved"}],
+                        "tests": {"version": 2, "conclusion": "verified", "checks": [{
+                        **spec.to_dict(), "head_sha": head, "result": "pass", "evidence": [
+                        {"command": command, "exit_code": 0, "executed": 1}]}]}}
+                elif "cc-rereview" in task:
+                    head, status = new_head, "APPROVED"
+                    extra = {"reviewed_head_sha": head, "findings": [], "blocking_findings": [],
+                             "verified_findings": [{"id": "REV-001", "status": "resolved"}],
+                             "new_findings": [], "security_audit_ran": True,
+                             "finding_outcomes": [{"id": "REV-001", "status": "resolved"}]}
+                else:
+                    head, status = old_head, "CHANGES_REQUESTED"
+                    extra = {"reviewed_head_sha": head, "findings": [{"id": "REV-001",
+                        "severity": "medium", "status": "open", "blocks_approval": True}],
+                        "blocking_findings": ["REV-001"], "security_audit_ran": True}
+                return block(status, head_sha=head, **extra)
+
+        for policy in ("parallel", "strict"):
+            with self.subTest(policy=policy):
+                checks = Checks()
+                with mock.patch.object(cycle_session.CycleSession, "gate",
+                                       return_value=("approved", None)) as gate:
+                    report = self.run_cycle(LifecycleAgent("codex", checks),
+                        LifecycleAgent("claude", checks), execution_plan=execution_plan,
+                        ci_checks=checks, ci_policy=policy, history_remote=Remote(),
+                        code_host="github", trusted_authors=("reviewer",),
+                        work_item_provider="github", work_item_repository="owner/api")
+                self.assertEqual([stage.role for stage in report.stages],
+                    ["implement", "review", "resolve", "rereview"], report.stopped_because)
+                record = ch.CycleHistoryStore(self.store.path).latest_plan("owner/api", "API-7", "74")
+                restored = ch.restore_plan(record, (command,))
+                self.assertEqual(restored.verification.current(spec.id, new_head), "pass")
+                self.assertEqual(restored.verification.cap("verified", new_head), "verified")
+                if policy == "strict":
+                    self.assertEqual(report.status, rc.APPROVED_END, report.stopped_because)
+                    gate.assert_called_once()
+                else:
+                    gate.assert_called_once()
+
     def test_required_security_needs_explicit_completion_from_the_reviewer(self):
         for fields in ({}, {"security_audit_ran": False}):
             with self.subTest(fields=fields):

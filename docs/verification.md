@@ -304,7 +304,17 @@ as `result: unverified`, with `cause`, evidence and actual recovery `attempts`;
 do not invent an exit code. Results on another HEAD stay in history but cannot
 prove the current change. An uncovered criterion remains open. Required failure
 caps `tests.conclusion` at `failed`; required unverified or open criteria cap it
-at `not_verified`. These caps never improve an agent conclusion.
+at `not_verified`. These caps never improve an agent conclusion. When a head
+moves, the runtime invalidates evidence tied to the old head and resets the
+stored conclusion to `not_verified`. At the barrier, that reset is recomputed
+from evidence for the current head: if every required check passes and every
+criterion is covered, the new head can be verified. A required failure,
+unverified result, or uncovered criterion still prevents that conclusion; old
+head evidence never supplies a pass. Older plans without the reset marker keep
+their `not_verified` conclusion because their history cannot distinguish a
+head-move reset from an agent's own conclusion. If verification remains incomplete with
+no pending required check, the stop names the uncovered criterion or other
+missing evidence and offers a concrete next step.
 
 Before implementation, the runtime reads the GitHub work-item body once per
 cycle and parses one explicit criteria section. Accepted headings are exactly
