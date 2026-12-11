@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from cycle_plan import PlanRuntime
 from cycle_journal import Journal, events
-from cycle_history import plan_projection, restore_plan, plan_digest
+from cycle_history import CycleHistoryStore, plan_projection, restore_plan, plan_digest
 from execution_profiles import ExecutionSettings, PlanSignals, build_plan, resolve_execution
 from verification_plan import Check, CheckResult, Criteria, VerificationPlan
 import cycle_status
@@ -111,6 +111,107 @@ class VerificationDecisionsTests(unittest.TestCase):
 
         self.assertIsNone(session.verification_barrier())
         session.stop.assert_not_called()
+
+    def test_barrier_does_not_infer_a_legacy_reset_from_prior_head_results(self):
+        prior_head = "c" * 40
+        passed = VerificationPlan(
+            self.plan.criteria, (self.check,),
+            (CheckResult(self.check.id, prior_head, "pass", ({"exit_code": 0, "executed": 1},)),
+             CheckResult(self.check.id, self.head, "pass", ({"exit_code": 0, "executed": 1},))),
+        )
+        session = self.session(passed)
+        session.plan_conclusion = "not_verified"
+        session.plan_conclusion_reset = False
+        session.plan_head = self.head
+        session.execution_plan = replace(session.execution_plan, verification=passed)
+
+        self.assertEqual("stopped", session.verification_barrier())
+        self.assertEqual("not_verified", session.plan_conclusion)
+
+    def test_rereview_resume_with_stale_reset_metadata_converges_on_the_same_head(self):
+        passed = VerificationPlan(
+            self.plan.criteria, (self.check,),
+            (CheckResult(self.check.id, self.head, "pass", ({"exit_code": 0, "executed": 1},)),),
+        )
+        session = self.session(passed)
+        session.start_from = "rereview"
+        session.continue_work = False
+        session.plan_head = self.head
+        session.plan_managed = False
+        session.allowed_test_command = None
+        session.policy_provider = None
+        session.work_item_repository = None
+        session.state.change_request_id = "74"
+        telemetry.Telemetry(self.path)
+        session.execution_plan = replace(session.execution_plan, plan_id="stale-reset",
+            head_sha=self.head, verification=passed,
+            metadata={"verification_conclusion": "not_verified",
+                      "verification_conclusion_reset": True})
+        session.plan_store = CycleHistoryStore(self.path)
+        session.plan_store.save_plan(session.execution_plan, cycle_id="before-resume",
+            change_request_id="74", provenance="stopped", stop_reason="verification_unverified")
+        session.api.RESUMES = {"review", "resolve", "rereview"}
+        session.plan_receipt_matches = lambda _record: True
+        session.save_plan = Mock()
+
+        session.prepare_plan()
+
+        self.assertTrue(session.verification_resume)
+        self.assertEqual("not_verified", session.plan_conclusion)
+        self.assertTrue(session.plan_conclusion_reset)
+        self.assertEqual((self.check.id,), tuple(check.id for check in session.state.verification_plan.checks))
+        self.assertEqual("pass", session.state.verification_plan.current(self.check.id, self.head))
+        self.assertEqual("verified", session.state.verification_plan.cap("verified", self.head))
+        self.assertIsNone(session.verification_barrier(self.head), session.stop.call_args)
+        self.assertEqual("verified", session.plan_conclusion)
+        session.stop.assert_not_called()
+
+    def test_legacy_rereview_plan_keeps_agent_not_verified_despite_prior_head_results(self):
+        prior_head = "c" * 40
+        passed = VerificationPlan(
+            self.plan.criteria, (self.check,),
+            (CheckResult(self.check.id, prior_head, "pass", ({"exit_code": 0, "executed": 1},)),
+             CheckResult(self.check.id, self.head, "pass", ({"exit_code": 0, "executed": 1},))),
+        )
+        session = self.session(passed)
+        session.start_from = "rereview"
+        session.continue_work = False
+        session.plan_head = self.head
+        session.plan_managed = False
+        session.allowed_test_command = None
+        session.policy_provider = None
+        session.work_item_repository = None
+        session.state.change_request_id = "74"
+        history_path = Path(self.temp.name) / "legacy.sqlite"
+        telemetry.Telemetry(history_path)
+        session.execution_plan = replace(session.execution_plan, plan_id="legacy-not-verified",
+            head_sha=self.head, verification=passed,
+            metadata={"verification_conclusion": "not_verified"})
+        session.plan_store = CycleHistoryStore(history_path)
+        session.plan_store.save_plan(session.execution_plan, cycle_id="legacy-before-resume",
+            change_request_id="74", provenance="stopped", stop_reason="verification_unverified")
+        session.telemetry = SimpleNamespace(path=history_path)
+        session.journal = Journal(history_path, "owner/repo", "414", "legacy-resume")
+        session.api.RESUMES = {"review", "resolve", "rereview"}
+        session.plan_receipt_matches = lambda _record: True
+        session.save_plan = Mock()
+
+        session.prepare_plan()
+
+        self.assertTrue(session.verification_resume)
+        self.assertFalse(session.plan_conclusion_reset)
+        self.assertEqual("not_verified", session.plan_conclusion)
+        self.assertEqual("stopped", session.verification_barrier(self.head))
+        self.assertEqual("not_verified", session.plan_conclusion)
+        self.assertTrue(session.report.verification_questions[0]["options"])
+
+    def test_verification_incomplete_stop_always_offers_an_action(self):
+        session = self.session()
+
+        self.assertEqual("stopped", session.stop_verification_incomplete(
+            "the required security audit was omitted", "Run the required security audit"))
+        self.assertIn("omitted", session.stop.call_args.args[0])
+        self.assertTrue(session.report.verification_questions[0]["options"])
 
     def test_barrier_names_uncovered_criterion_and_offers_an_answer(self):
         coverage_gap = VerificationPlan(
@@ -303,6 +404,7 @@ class VerificationDecisionsTests(unittest.TestCase):
         self.assertIn("**`outside`**", documentation)
         self.assertIn("**deny**", documentation)
         self.assertIn("that reset is recomputed\nfrom evidence for the current head", documentation)
+        self.assertIn("Older plans without the reset marker keep\ntheir `not_verified` conclusion", documentation)
         self.assertIn("`HUMAN_INTERVENTION` with `stop_reason=verification_unverified`", documentation)
         self.assertGreaterEqual(documentation.count(
             "`VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`"), 2)

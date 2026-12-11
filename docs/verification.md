@@ -310,7 +310,9 @@ stored conclusion to `not_verified`. At the barrier, that reset is recomputed
 from evidence for the current head: if every required check passes and every
 criterion is covered, the new head can be verified. A required failure,
 unverified result, or uncovered criterion still prevents that conclusion; old
-head evidence never supplies a pass. If verification remains incomplete with
+head evidence never supplies a pass. Older plans without the reset marker keep
+their `not_verified` conclusion because their history cannot distinguish a
+head-move reset from an agent's own conclusion. If verification remains incomplete with
 no pending required check, the stop names the uncovered criterion or other
 missing evidence and offers a concrete next step.
 

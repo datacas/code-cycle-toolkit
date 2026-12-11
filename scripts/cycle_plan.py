@@ -208,17 +208,6 @@ class PlanRuntime:
                 self.state.verification_plan = recovered.verification
                 self.plan_conclusion = recovered.metadata.get("verification_conclusion")
                 self.plan_conclusion_reset = recovered.metadata.get("verification_conclusion_reset") is True
-                if (not self.plan_conclusion_reset and "verification_conclusion_reset" not in recovered.metadata
-                        and self.plan_conclusion == "not_verified" and recovered.verification is not None):
-                    # Older plans did not persist why not_verified was stored.
-                    # Prior-head results plus complete passing evidence on the
-                    # recorded head identify the head-move reset case.
-                    required = [check for check in recovered.verification.checks if check.required]
-                    has_prior_head = any(result.head_sha != self.plan_head
-                                         for result in recovered.verification.results)
-                    self.plan_conclusion_reset = bool(required and has_prior_head and all(
-                        recovered.verification.current(check.id, self.plan_head or "") == "pass"
-                        for check in required))
                 self.verification_resume = (
                     self.start_from in self.api.RESUMES and record["stop_reason"] == "verification_unverified"
                     and same_policy
@@ -486,7 +475,8 @@ class PlanRuntime:
         return None
 
     def stop_verification_incomplete(self: Any, cause: str, answer: str,
-                                     *, stop_reason: str = "verification_unverified"):
+                                     *, stop_reason: str = "verification_unverified",
+                                     **stop_kwargs: Any):
         """Stop with a concrete cause and an actionable verification answer."""
         head = self.plan_head or ""
         key = "verification:" + hashlib.sha256(json.dumps(
@@ -499,7 +489,7 @@ class PlanRuntime:
             "blocks": [cause],
         }]
         return self.stop(f"Verification remains incomplete because {cause}; {answer}.",
-                         stop_reason=stop_reason)
+                         stop_reason=stop_reason, **stop_kwargs)
 
     def verification_decision(self: Any, head: str, *, final_approval: bool = False):
         """Ask once per check/HEAD/cause/conditions; acceptance grants no evidence."""
@@ -643,11 +633,13 @@ class PlanRuntime:
 
         source = getattr(self, "cwd", None)
         if not source or is_manual_command(check.command):
-            return self.stop("outside-stage verification is unavailable for this check",
-                             stop_reason="verification_unverified")
+            return self.stop_verification_incomplete(
+                f"outside-stage verification is unavailable for check {check.id}",
+                "Run the frozen check in an authorized verification stage")
         if self.api._git_line(source, ["rev-parse", "HEAD"], 30) != head:
-            return self.stop("verification answer is stale: workspace HEAD changed",
-                             stop_reason="verification_unverified")
+            return self.stop_verification_incomplete(
+                "the verification answer is stale because workspace HEAD changed",
+                "Resume verification on the current head")
         directory = self.api.tempfile.mkdtemp(prefix="code-cycle-outside-verify-")
         try:
             self.api.Path(directory).rmdir()
@@ -682,8 +674,9 @@ class PlanRuntime:
             self.save_plan()
             return None
         except (OSError, ValueError, RuntimeError, self.api.subprocess.SubprocessError) as error:
-            return self.stop(f"outside verification could not complete: {error}",
-                             stop_reason="verification_unverified")
+            return self.stop_verification_incomplete(
+                f"outside verification could not complete: {error}",
+                "Restore the verification environment and rerun the frozen check")
         finally:
             self.api._remove_workspace(directory)
 
@@ -765,7 +758,9 @@ class PlanRuntime:
             if not outcome.succeeded or outcome.result is None or outcome.result.asynchronous:
                 if outcome.result is not None and outcome.result.failure_code == "timeout":
                     return self.verification_timeout(outcome)
-                return self.stop("pending verification could not execute", stop_reason="verification_unverified")
+                return self.stop_verification_incomplete(
+                    "pending verification could not execute",
+                    "Restore the verification environment and rerun the pending checks")
             if (_git_output(directory, "rev-parse", "HEAD") != self.plan_head
                     or _git_output(directory, "diff", "--name-only", "HEAD")):
                 raise VerificationError("verifier changed the tracked source under verification")
@@ -808,7 +803,8 @@ class PlanRuntime:
                 return self.verify_pending(continuing=True)
             return self.verification_barrier()
         except (OSError, ValueError, RuntimeError, self.api.subprocess.SubprocessError) as error:
-            return self.stop(f"pending verification is unverified: {error}",
-                             stop_reason="verification_unverified")
+            return self.stop_verification_incomplete(
+                f"pending verification is unverified: {error}",
+                "Restore the verification environment and rerun the pending checks")
         finally:
             self.api._remove_workspace(directory)
