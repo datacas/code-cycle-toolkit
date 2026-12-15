@@ -1176,8 +1176,9 @@ class StageDispatch:
             else "the stage completed")
         if (role in {"review", "rereview"} and self.execution_plan.stage("security").selected
                 and self.plan_managed and (reported.payload or {}).get("security_audit_ran") is not True):
-            return reported, self.stop("the required security audit was omitted or unverified",
-                                       reported=reported, stop_reason="verification_unverified")
+            return reported, self.stop_verification_incomplete(
+                "the required security audit was omitted or unverified",
+                "Run the required security audit", reported=reported)
         if recover and role in self.api.COMMENT_STAGES and change_request_id:
             stopped = self.after_publication(
                 role, change_request_id,

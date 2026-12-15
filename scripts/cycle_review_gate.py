@@ -45,9 +45,10 @@ class ReviewGate:
         self.report.note(f"  recovery   recovered {role} verdict for {head}; "
                          "verification evidence remains separate; no review dispatched")
         if self.security_audit_pending():
-            return reported, self.stop(PENDING_AUDIT, reported=reported,
-                                       stop_reason="verification_unverified",
-                                       refusals_are_warnings=True)
+            return reported, self.stop_verification_incomplete(
+                "the required security audit has not completed",
+                "Run the required security audit", reported=reported,
+                refusals_are_warnings=True)
         return reported, None
 
     def security_audit_pending(self: Any) -> bool:
@@ -383,8 +384,9 @@ class ReviewGate:
         if latest_review is not None and latest_review["head_sha"] == pull.head_sha:
             if (latest_review["status"] in self.api.CLEAN_REVIEW_STATUSES
                     and self.security_audit_pending()):
-                return None, self.stop(PENDING_AUDIT, stop_reason="verification_unverified",
-                                       refusals_are_warnings=True)
+                return None, self.stop_verification_incomplete(
+                    "the required security audit has not completed",
+                    "Run the required security audit", refusals_are_warnings=True)
             clean_is_latest = (
                 self.parallel
                 and latest is latest_review

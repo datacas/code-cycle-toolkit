@@ -277,8 +277,12 @@ def plan_projection(plan: ExecutionPlan) -> dict[str, Any]:
             return "unverified"
         if key == "metadata":
             conclusion = value.get("verification_conclusion")
-            return ({"verification_conclusion": conclusion} if conclusion in {
+            metadata = ({"verification_conclusion": conclusion} if conclusion in {
                 "verified", "verified_with_reservations", "not_verified", "failed"} else {})
+            reset = value.get("verification_conclusion_reset")
+            if type(reset) is bool:
+                metadata["verification_conclusion_reset"] = reset
+            return metadata
         if key in {"attempts", "attempts_normalized", "review"}:
             # attempts_normalized keeps the raw reported attempts, with their
             # prose and output; the projection never carries either.
