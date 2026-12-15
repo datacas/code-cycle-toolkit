@@ -150,13 +150,7 @@ class OperationTests(unittest.TestCase):
                         'jq --arg name /api/ "." file.json', "head -n 20 file.py",
                         "find . -name /api/"):
             with self.subTest(command=command):
-                automatic = not any(char in command for char in "'\"")
-                self.assertEqual(automatic, sp.check(command, self.policy, cwd=str(self.root)).allowed)
-                if not automatic:
-                    operation = sp.operation("Bash", {"command": command}, self.policy, str(self.root))
-                    allowed = replace(self.policy, command_permissions=({"operation": operation,
-                                                                        "decision": "allow"},))
-                    self.assertTrue(sp.check(command, allowed, cwd=str(self.root)).allowed)
+                self.assertTrue(sp.check(command, self.policy, cwd=str(self.root)).allowed)
         for command in ("grep -f /outside/patterns file.py", "grep -f/outside/patterns file.py",
                         "grep -n /api/ /outside/file.py", "grep --exclude-from=/outside/patterns token .",
                         "jq -f /outside/filter file.json",
@@ -173,8 +167,7 @@ class OperationTests(unittest.TestCase):
         policy = replace(self.policy, evidence_paths=(str(evidence),))
         restored = sp.StagePolicy.from_json(policy.to_json())
         for program in ("wc -l", "cat", "head -n 10"):
-            # Relative POSIX words stay simple on Windows too; shlex.quote of
-            # a native Windows path adds quotes and must retain AC-1 consent.
+            # Relative POSIX words keep the same argv on Windows.
             command = program + " ../runtime-evidence/accumulated.diff"
             with self.subTest(command=command):
                 decision = sp.check(command, restored, cwd=str(self.root))
@@ -190,18 +183,11 @@ class OperationTests(unittest.TestCase):
                     with self.subTest(command=command):
                         decision = sp.check(command, restored, cwd=str(self.root))
                         self.assertFalse(decision.allowed, decision.reason)
-            for path in (str(evidence), evidence.as_posix()):
-                command = program + " '" + path + "'"
-                with self.subTest(command=command):
-                    decision = sp.check(command, restored, cwd=str(self.root))
-                    self.assertFalse(decision.allowed)
-                    self.assertEqual("complex read arguments need operation consent", decision.reason)
-                    operation = sp.operation("Bash", {"command": command}, restored, str(self.root))
-                    consented = replace(restored, command_permissions=(
-                        {"operation": operation, "decision": "allow"},))
-                    self.assertTrue(sp.check(command, consented, cwd=str(self.root)).allowed)
-                    self.assertFalse(sp.check(command.replace("accumulated.diff", "other.diff"),
-                                              consented, cwd=str(self.root)).allowed)
+            command = program + " '" + evidence.as_posix() + "'"
+            with self.subTest(command=command):
+                self.assertTrue(sp.check(command, restored, cwd=str(self.root)).allowed)
+                self.assertFalse(sp.check(command.replace("accumulated.diff", "other.diff"),
+                                          restored, cwd=str(self.root)).allowed)
         for path in ("../runtime-evidence", "../runtime-evidence/other.diff"):
             self.assertFalse(sp.check("cat " + path, restored, cwd=str(self.root)).allowed)
 

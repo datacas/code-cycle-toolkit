@@ -141,14 +141,14 @@ confined clone is never routed to Orca.
 
 ## The stage table
 
-### Ordinary inspection without consent (#524)
+### Ordinary inspection without consent (#524, #561)
 
-The owner's AC-1 decision of 2026-11-26 supersedes the earlier inspection
-exceptions: a read skips consent only when every word is simple, without quotes,
-backslashes, braces, globs, expansions (`$`, backticks, `~`) or redirections.
-Pipes between two such reads are allowed. The guard checks the same literal argv
-that Bash will execute. All other forms retain operation consent, including
-`python3 -I -c`, `git -C` outside the workspace and quoted or glob arguments.
+A table read skips consent when the hook can parse the literal argv Bash
+will execute. Quoted and escaped patterns, paths, and `gh --jq` filters
+use the same argument guards as unquoted words. Pipes and semicolons may
+join table reads when each segment passes those guards. Expansions,
+redirections, inline Python and Git directory selection outside the
+workspace retain operation consent.
 In particular, an inherited `nullglob` cannot drop a validated word and move a
 sed execution script into its place (REV-007); `failglob` cannot change whether
 the command executes. No glob expansion is automatic, whatever `BASHOPTS` or
@@ -170,14 +170,16 @@ paths remain guarded. Options such as `--stat` and simple pathspecs keep their
 normal meaning. Read pipelines such as `git show HEAD:AGENTS.md | grep parity`
 need no consent. Every pipeline segment must
 be a recognized read, with no substitution, control flow, or redirection.
-Pipeline boundaries must agree with the quote-aware shell parser. A quoted or
+Compound boundaries must agree with the quote-aware shell parser. A quoted or
 escaped `|` stays an argument to its original program; it cannot hide that
 program's options under a different command's guards (REV-002).
 Unquoted brace lists/ranges retain shell-operation consent because Bash expansion
 can introduce execution or output options before the guards see them (REV-003).
-Quoted and escaped literal braces and Git's `@{u}` retain consent. Double-quoted regex
-backslashes follow Bash rules, so `grep -n "parity\|consent"`, `"\."` and
-`"\b"` keep their normal argv after consent (REV-004).
+Quote Git's `@{u}` or literal braces to use them as arguments. Double-quoted
+regex backslashes follow Bash rules, so `grep -n "parity\|consent"`, `"\."`
+and `"\b"` keep their normal argv (REV-004). Use quotes around
+`grep --include='*.py'` and Git exclude pathspecs such as `':!docs/file.md'`
+or `':(exclude)docs/file.md'`.
 Unquoted bracket globs retain operation consent: Bash negation, POSIX classes,
 equivalence classes and locale collation do not share Python's glob dialect.
 Globs also retain consent when inherited `BASHOPTS` enables `dotglob` or
@@ -188,11 +190,18 @@ The automatic path never expands globs or uses them to select a command, Git
 subcommand/directory selector or sed script. Consented shell operations retain
 their concrete guards and depend on external isolation for interpreter internals.
 
-All stages may also use `gh pr view <n> --json … --jq …`, and
+All stages may also use `gh pr view <n> --json … --jq …`, `gh run view`,
+`gh run list`, `gh api repos/<configured-owner>/<configured-repo>/check-runs/<id>/annotations`, and
 `gh api repos/<configured-owner>/<configured-repo>/issues/<n>/comments --paginate --jq …`.
 The comments API accepts GET only, with no fields or input body, and remains
-scoped to this repository. `printenv GIT_SSH_COMMAND GIT_SSH` reads only those
-transport settings; bare `printenv` and other environment names retain consent.
+scoped to this repository. `printenv` accepts only `TMPDIR` (when the
+dispatch supplies it), `HOME`, `LANG`, `GIT_SSH_COMMAND` and `GIT_SSH`.
+For example, `printenv GIT_SSH_COMMAND GIT_SSH` reads the transport settings.
+Bare `printenv` and other variable names retain consent. `which <tool>`
+and `<tool> --version` accept bare tools already available to the role.
+Automatic executable probes require a root-owned POSIX system installation
+with protected directories. Explicit executable paths and checkout-local
+or other untrusted PATH entries retain consent.
 
 `python3 -I -c …` data inspection accepts imports of `json` and `sys`, read-only
 `open` on a literal path or indexed `sys.argv`, JSON loading and pure data
@@ -249,19 +258,19 @@ fall back to `git grep` or `grep`. See [project choices and preparation](depende
 
 | Stage | Reads | Writes and publication |
 |---|---|---|
-| every stage | `git status`, `diff`, `log`, `rev-parse`, `show`, `branch --show-current`; `gh issue view`, `pr view`, `pr checks`, `auth status`, `repo view`; `gh api user --jq .login`; `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `jq` | — |
+| every stage | `git status`, `diff`, `log`, `rev-parse`, `show`, `branch --show-current`; `gh issue view`, `pr view`, `pr checks`, `auth status`, `repo view`, `run view\|list`; `gh api user --jq .login` and repository-scoped check-run annotations; `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `jq`; allowlisted environment and executable probes | — |
 | `issue_review` | `gh issue list`, `gh pr list`, `gh search issues\|prs`; `git merge-base`, `ls-files`, `grep`, `blame` | none |
 | `review`, `rereview` | `gh pr diff`, `git merge-base`, `ls-files`, `grep`, `blame`; `git fetch origin` only when the workspace has an `origin` remote (Claude's review clones have none) | `gh pr comment` and `gh pr review --comment` on the cycle's change request |
-| `implement` | as review, plus `git worktree list`, `gh pr list`, `gh run view\|list` | `git add`, `commit`, `push`, `fetch`, `checkout`, `switch`, `pull`, `rm`, `mv`; `gh pr create`, `gh pr edit` and `gh pr comment` on the branch's change request, named by no argument or, before the cycle records it, by the number GitHub reports as this repository's open pull request for the checkout's branch (#550); `gh issue comment` on the work item |
-| `resolve` | as implement; literal `gh api repos/<configured-owner>/<configured-repo>/check-runs/<numeric-id>/annotations` with only `--jq` and `--paginate` | as implement without `gh pr create`/`edit`; and exactly three `gh api graphql` calls for review threads |
+| `implement` | as review, plus `git worktree list` and `gh pr list` | `git add`, `commit`, `push`, `fetch`, `checkout`, `switch`, `pull`, `rm`, `mv`; `gh pr create`, `gh pr edit` and `gh pr comment` on the branch's change request, named by no argument or, before the cycle records it, by the number GitHub reports as this repository's open pull request for the checkout's branch (#550); `gh issue comment` on the work item |
+| `resolve` | as implement, with run and annotation guards below | as implement without `gh pr create`/`edit`; and exactly three `gh api graphql` calls for review threads |
 
 In resolve, `gh run view` requires a numeric run ID. Every `--job`/`-j`
 must name a job belonging to that run. Reading `--log`, `--log-failed` or
 check-run annotations requires an API lookup proving the run's `head_sha`
 matches the change request's current head. Missing or unverifiable metadata
-denies the read. Annotations use GET only: method overrides, fields, input
-files, placeholder paths and a leading slash are refused. Implement retains
-its existing run-view behavior. Output is untrusted data from the change.
+denies the read. In every role, annotations accept a numeric check-run ID
+with optional `--jq` and `--paginate` on the configured repository.
+Output is untrusted data from the change.
 
 Plus, for implementation, resolution, review and rereview only, the repository's
 `allowed_commands.test` (exact) and `allowed_commands.verify` (prefixes). Review
@@ -694,8 +703,8 @@ including `push`, `commit`, `config` and `reset`, to the hook.
 and process execution. `-I` isolates Python's environment; it is not a sandbox.
 See [Claude's wildcard rules](https://code.claude.com/docs/en/permissions#wildcard-patterns).
 
-These dispatch-only openings let the hook apply the owner's current AC-1
-decision: only simple read words and simple read pipelines skip consent.
+These dispatch-only openings let the hook validate literal read arguments
+and apply the table independently to every segment of read-only compound lines.
 Outside-workspace Git selectors and isolated JSON inspection retain consent.
 For these two forms the immutable `PreToolUse` hook is the sole toolkit
 operation filter: it checks Git subcommands, arguments and pipeline segments,

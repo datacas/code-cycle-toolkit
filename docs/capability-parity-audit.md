@@ -121,7 +121,8 @@ vetoes no earlier issue tracked link a child issue of #450, #455 to #459: see
 
 ## Ordinary read conversions (#524)
 
-These refine the existing PA rows, rather than adding a new restriction.
+These entries record the #524 decisions. The #561 section below describes
+the current behavior for literal inspection.
 `tests/test_read_parity.py` runs direct Bash baselines and the actual subprocess
 hook with both executor labels; fixture provider output is not native evidence.
 The separate Claude/Codex comparison remains required and is recorded as
@@ -143,6 +144,18 @@ The separate Claude/Codex comparison remains required and is recorded as
 | Double-quoted grep backslashes (REV-004) | PA-19, PA-20 | Converted veto: Bash-compatible quote removal preserves regex escapes, allowing ordinary `git show … \| grep -n "a\|b"` pipelines without consent. Direct Bash argv and shared-hook baselines cover the conversion; native parity stays separate. |
 | Bash/Python glob-dialect mismatch (REV-005) | PA-19, PA-22 | Role contract: unquoted bracket globs and glob expansion under inherited dotglob, nocaseglob, globstar or non-empty GLOBIGNORE retain existing shell-operation consent. They can introduce options the Python resolver never sees. Globs cannot select the command, Git subcommand/directory selector or sed script; raw and expanded argv are both validated so filesystem order cannot select an operation. Default `*`/`?` file-operand globs stay automatic; consent still uses concrete guards and external isolation. |
 | Inline-Python outside-workspace reads (REV-006) | PA-19, PA-20, PA-43 | Role contract: literal `open()` paths and argv use the ordinary read boundary, including resolved symlink targets. Workspace, dispatch TMPDIR, supplied evidence and session tool-results stay automatic; other paths retain operation consent. Credential guards and host deny rules remain independent. |
+
+### Literal reads and probes (#561)
+
+| Converted refusal | Existing rows | Retained boundary |
+|---|---|---|
+| Ordinary quoting, regex escapes, Git exclude pathspecs and jq filters | PA-18, PA-19, PA-20, PA-21 | Validate parsed literal arguments. Expansions, redirections and inherited shell assignment syntax retain operation consent. |
+| Read-only semicolon sequences and pipelines | PA-19, PA-22 | Both parsers must agree on every segment. Each segment passes its role, option, path and credential checks. |
+| GitHub Actions run reads and check-run annotations | PA-21 | Repository scope and GET-only annotation flags apply across roles. Resolve retains its current-head and job ownership checks. |
+| Environment and executable probes | PA-18 | Fixed environment-name allowlist, role tools and trusted system locations. The hook checks these after Claude's dispatch permission match. |
+
+The #561 regressions check the hook and generated Claude permission entries.
+A native Claude cycle needs a separate record in [Native parity runs](native-parity-runs.md).
 
 ## Inventory
 

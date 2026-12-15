@@ -43,6 +43,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -82,6 +83,7 @@ def credential_read_denials(*, publishes: bool = False,
 #: Read-only shell tools every stage may use, and nothing else from the shell.
 READ_SHELL = frozenset({"ls", "cat", "head", "tail", "wc", "grep", "find", "jq", "sha256sum",
                         "sed", "date", "ps"})
+PRINTENV_NAMES = frozenset({"TMPDIR", "HOME", "LANG", "GIT_SSH", "GIT_SSH_COMMAND"})
 #: `sed` is the one read tool whose first barrier is narrower than the program:
 #: the hook accepts a `sed` that starts with one of these options, and the
 #: `--allowedTools` patterns name exactly these prefixes (#464).
@@ -404,7 +406,7 @@ _OPERATORS = set(";&|<>()`")
 _GLOB = set("*?[]{}")
 
 
-def _parse_simple(command: str, tmpdir: str | None) -> ParsedCommand:
+def _parse_simple(command: str, tmpdir: str | None, *, preserve_windows_paths: bool = True) -> ParsedCommand:
     """Split one simple shell command into literal words, or refuse it.
 
     Only `$TMPDIR` and `${TMPDIR}` expand, to the dispatch's directory; every
@@ -468,7 +470,7 @@ def _parse_simple(command: str, tmpdir: str | None) -> ParsedCommand:
                 if inner == '"':
                     i += 1
                     break
-                if (inner == "\\" and os.name == "nt"
+                if (inner == "\\" and preserve_windows_paths and os.name == "nt"
                         and (windows_path or re.fullmatch(r"[A-Za-z]:", "".join(word)))):
                     windows_path = True
                     word.append(inner)
@@ -486,7 +488,7 @@ def _parse_simple(command: str, tmpdir: str | None) -> ParsedCommand:
                     word.append(inner)
                     i += 1
         elif char == "\\":
-            if (os.name == "nt"
+            if (preserve_windows_paths and os.name == "nt"
                     and (windows_path or re.fullmatch(r"[A-Za-z]:", "".join(word)))):
                 # Keep separators in drive-rooted Windows paths so the path
                 # guard sees C:\\Temp\\outside rather than C:Tempoutside.
@@ -1895,38 +1897,48 @@ def _inspection_python(words: list[str], policy: StagePolicy, cwd: str | None) -
             and _read_paths_allowed(read_paths, policy, cwd))
 
 
+_READ_SEPARATOR = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|([|;])""")
+_BARE_PROGRAM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
+
+def _literal_read(command: str) -> ParsedCommand | None:
+    """Reparse without even the dispatch's TMPDIR expansion."""
+    try:
+        parsed = _parse_simple(command, None, preserve_windows_paths=False)
+    except PolicyError:
+        return None
+    # An inherited SHELLOPTS=keyword can pull assignments out of argv.
+    # Callers compare against the guarded parse, including any Windows path
+    # preservation. Bash must receive exactly the argv the guard checked.
+    if (parsed.redirects
+            or any(re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", word) for word in parsed.words)):
+        return None
+    return parsed
+
+
 def _inspection_shell(command: str, parsed: ParsedCommand, policy: StagePolicy,
                       cwd: str | None, run) -> bool:
-    """Only simple read pipelines skip operation consent (owner AC-1, REV-007)."""
-    if not _simple_read_source(command, pipelines=True):
-        return False
-    groups = [group.split() for group in command.split("|")]
-    if groups != [segment.words for segment in parsed.segments]:
+    """Admit only literal reads joined by a pipe or semicolon."""
+    groups = []
+    start = 0
+    for token in _READ_SEPARATOR.finditer(command):
+        if token.group(1):
+            groups.append(_literal_read(command[start:token.start()]))
+            start = token.end()
+    groups.append(_literal_read(command[start:]))
+    if groups != parsed.segments:
         return False
     for segment in parsed.segments:
-        if segment.redirects:
-            return False
         words = segment.words
-        if words[:1] == ["rtk"] and policy.rtk:
+        if words[:1] == ["rtk"] and policy.rtk and words != ["rtk", "--version"]:
             words = words[2:] if words[1:2] == ["proxy"] else words[1:]
         # A path such as ./git runs a file, not the read program it is named after.
-        if not words or "/" in words[0] or not _ordinary_read_words(words):
+        if not words or not _BARE_PROGRAM.fullmatch(words[0]) or not _ordinary_read_words(words):
             return False
         if credential_reason(words[1:], policy, cwd):
             return False
         _check_words(words, ParsedCommand(words=words), policy, cwd=cwd, run=run)
     return True
-
-
-def _simple_read_source(command: str, *, pipelines: bool = False) -> bool:
-    """Recognize words whose argv is unchanged by Bash, without evaluating it."""
-    groups = command.split("|") if pipelines else [command]
-    # An inherited SHELLOPTS=keyword (`set -k`) turns any NAME=value or
-    # NAME+=value word into an environment assignment and drops it from argv,
-    # so such words are not simple even after the command name (REV-008).
-    return all(group.strip() and re.fullmatch(r"[A-Za-z0-9_./:@%+,=^ \t-]+", group)
-               and not any(re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", word) for word in group.split())
-               for group in groups)
 
 
 def _explicit_command_authorization(words: list[str], policy: StagePolicy) -> bool:
@@ -1940,7 +1952,7 @@ def _explicit_command_authorization(words: list[str], policy: StagePolicy) -> bo
 
 def _ordinary_read_words(words: list[str]) -> bool:
     program = _program(words[0])
-    if program in READ_SHELL | {"printenv", "sha256sum"}:
+    if program in READ_SHELL | {"printenv", "which"} or words[1:] == ["--version"]:
         return True
     args = list(words[1:])
     if program == "git":
@@ -2013,7 +2025,7 @@ def check(command: str, policy: StagePolicy, *, cwd: str | None = None,
             raise PolicyError("shell syntax needs operation consent; interpreter internals "
                               "depend on external isolation; each segment retains its guards")
         words = list(parsed.words)
-        if words[0] == "rtk":
+        if words[0] == "rtk" and words != ["rtk", "--version"]:
             if not policy.rtk:
                 raise PolicyError("rtk is not installed for this dispatch")
             words = words[2:] if words[1:2] == ["proxy"] else words[1:]
@@ -2026,7 +2038,7 @@ def check(command: str, policy: StagePolicy, *, cwd: str | None = None,
         if protected:
             return Decision(False, protected, rule="credential_guard")
         _check_words(words, parsed, policy, cwd=cwd, run=run)
-        if (_ordinary_read_words(words) and not _simple_read_source(command)
+        if (_ordinary_read_words(words) and _literal_read(command) != parsed
                 and not _explicit_command_authorization(words, policy)):
             raise ConsentRequired("complex read arguments need operation consent")
     except _DockerDenied as denied:
@@ -2199,6 +2211,55 @@ class _DockerDenied(PolicyError):
     pass
 
 
+def _probe_programs(policy: StagePolicy) -> set[str]:
+    programs = (READ_SHELL - {"sha256sum"}) | {"git", "gh", "printenv"}
+    if policy.role in REVIEW_ROLES:
+        programs |= {"sha256sum"}
+    if policy.rtk:
+        programs |= {"rtk"}
+    configured = policy.verification_commands
+    if not policy.static_only:
+        configured = (*configured, *policy.commands, *policy.tools)
+    return {program for program in (*programs, *(command.split()[0] for command in configured))
+            if _BARE_PROGRAM.fullmatch(program)}
+
+
+def _trusted_probe_executable(program: str, cwd: str | None) -> bool:
+    # Resolve relative PATH entries against the command's cwd, not the hook's.
+    # Both the selected executable and its symlink target must be system tools.
+    environment_path = os.environ.get("PATH", os.defpath)
+    search_path = os.pathsep.join(str(Path(cwd or os.getcwd()) / part)
+                                  for part in environment_path.split(os.pathsep))
+    selected = shutil.which(program, path=search_path)
+    if selected is None or os.name != "posix":
+        return False
+    system_dirs = {Path(path).resolve() for path in ("/bin", "/usr/bin", "/usr/local/bin",
+                                                    "/sbin", "/usr/sbin", "/usr/local/sbin")}
+    executable = Path(selected)
+    target = executable.resolve()
+    if executable.parent.resolve() not in system_dirs or target.parent not in system_dirs:
+        return False
+    # A user namespace can map the system root owner to an overflow UID.
+    system_owner = Path("/").stat().st_uid
+    for path in (executable, *executable.parents, target, *target.parents):
+        info = path.lstat()
+        if info.st_uid != system_owner or (not path.is_symlink() and info.st_mode & 0o022):
+            return False
+    return True
+
+
+def _check_probe(words: list[str], parsed: ParsedCommand, policy: StagePolicy,
+                 cwd: str | None) -> None:
+    lookup = words[0] == "which"
+    programs = words[1:] if lookup else words[:1]
+    allowed = _probe_programs(policy)
+    if (parsed.redirects or not programs
+            or any(program not in allowed for program in programs)
+            or not all(_trusted_probe_executable(program, cwd)
+                       for program in (words[:1] + programs if lookup else programs))):
+        raise ConsentRequired("executable probes need bare role tools on the trusted system PATH")
+
+
 def _check_words(words: list[str], parsed: ParsedCommand, policy: StagePolicy, *,
                  cwd: str | None, run) -> None:
     environment, command_words = split_environment(words)
@@ -2213,6 +2274,8 @@ def _check_words(words: list[str], parsed: ParsedCommand, policy: StagePolicy, *
                 raise _DockerDenied("docker needs the docker_host grant, which this "
                                     "dispatch does not have")
         raise PolicyError("a command with environment prefixes needs exact operation consent")
+    if words[0] == "which" or words[1:] == ["--version"]:
+        return _check_probe(words, parsed, policy, cwd)
     # User authorization never changes the publication or Git invariants.
     guarded_program = os.path.basename(words[0]).removesuffix(".exe")
     if guarded_program == "git":
@@ -2264,11 +2327,10 @@ def _check_words(words: list[str], parsed: ParsedCommand, policy: StagePolicy, *
             raise PolicyError("sha256sum may read only runtime-supplied evidence files")
         return
     if program == "printenv":
-        if words[1:] and set(words[1:]) <= {"GIT_SSH_COMMAND", "GIT_SSH"} and not parsed.redirects:
+        names = PRINTENV_NAMES if policy.tmpdir else PRINTENV_NAMES - {"TMPDIR"}
+        if words[1:] and set(words[1:]) <= names and not parsed.redirects:
             return
-        if policy.tmpdir and words == ["printenv", "TMPDIR"] and not parsed.redirects:
-            return
-        raise PolicyError("only `printenv TMPDIR` is allowed to inspect the dispatch temp path")
+        raise ConsentRequired("printenv needs one or more allowlisted environment names")
     if program in READ_SHELL:
         if parsed.redirects:
             raise PolicyError(f"{program} may not redirect its output")
@@ -2986,11 +3048,11 @@ GH_TABLE: dict[tuple[str, str], _GhSpec] = {
     ("pr", "diff"): _GhSpec(_READERS_OF_PRS, {"--name-only": False, "--patch": False,
                                               "--color": True, "--exclude": True,
                                               "-e": True}, 1),
-    ("run", "view"): _GhSpec(_WRITERS, {**_READ_OUTPUT, "--log": False, "--log-failed": False,
+    ("run", "view"): _GhSpec(_ALL, {**_READ_OUTPUT, "--log": False, "--log-failed": False,
                                         "--job": True, "-j": True, "--verbose": False,
                                         "-v": False, "--exit-status": False,
                                         "--attempt": True, "-a": True}, 1),
-    ("run", "list"): _GhSpec(_WRITERS, {**_READ_OUTPUT, "--branch": True, "-b": True,
+    ("run", "list"): _GhSpec(_ALL, {**_READ_OUTPUT, "--branch": True, "-b": True,
                                         "--limit": True, "-L": True, "--commit": True,
                                         "-c": True, "--workflow": True, "-w": True,
                                         "--status": True, "-s": True, "--event": True,
@@ -3008,10 +3070,10 @@ GH_TABLE: dict[tuple[str, str], _GhSpec] = {
     ("issue", "comment"): _GhSpec(_WRITERS, {**_BODY, "--edit-last": False}, 1, "issue"),
 }
 
-#: The only `gh api` call outside resolve, used by `cc-provider-bootstrap`.
+#: The account lookup used by `cc-provider-bootstrap`.
 GH_API_USER = ["api", "user", "--jq", ".login"]
 
-#: The resolve stage's read of one failed check run's annotations (#306): the
+#: A read of one failed check run's annotations (#306): the
 #: literal path, for the configured repository and a numeric ID, nothing else.
 _ANNOTATIONS_PATH = re.compile(
     r"repos/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+)/check-runs/([1-9][0-9]{0,19})/annotations")
@@ -3142,7 +3204,7 @@ def _check_gh(args: list[str], policy: StagePolicy, *, cwd: str | None, run,
         return _check_thread_call(remaining[2:], policy, cwd=cwd, run=run)
     if remaining[:1] == ["api"] and _comments_api_read(remaining[1:], policy):
         return
-    if remaining[:1] == ["api"] and policy.role == "resolve":
+    if remaining[:1] == ["api"] and policy.role in _ALL:
         if remaining != args:
             raise PolicyError("the annotations read takes only --jq and --paginate")
         return _check_annotations_read(remaining[1:], policy, cwd=cwd, run=run)
@@ -3180,6 +3242,9 @@ def _check_gh(args: list[str], policy: StagePolicy, *, cwd: str | None, run,
         raise PolicyError(f"gh {' '.join(key)} requires {spec.required[0]}")
     if key == ("repo", "view") and positional and not _same_repo(positional[0], policy.repo):
         raise PolicyError("gh repo view may read only this cycle's repository")
+    if (key == ("pr", "view") and positional and "://" in positional[0]
+            and not _reference_in_repo(positional[0], policy.repo)):
+        raise PolicyError("gh pr view may read only this cycle's repository")
     if key in {("search", "issues"), ("search", "prs")} and "--owner" in seen:
         raise PolicyError("gh search may not widen to another owner")
     if key == ("run", "view") and policy.role == "resolve":
@@ -3289,7 +3354,7 @@ def _require_current_head(policy: StagePolicy, resource: str, identifier: str, *
 
 def _check_annotations_read(args: list[str], policy: StagePolicy, *, cwd: str | None,
                             run) -> None:
-    """`gh api repos/<repo>/check-runs/<id>/annotations`, GET, for the current head.
+    """`gh api repos/<repo>/check-runs/<id>/annotations`, GET, scoped to the repo.
 
     Only `--jq` and `--paginate` may accompany the literal path. Every option
     that would send a body, choose a method or read a file stays denied, and
@@ -3317,11 +3382,12 @@ def _check_annotations_read(args: list[str], policy: StagePolicy, *, cwd: str | 
         index += 1
     match = _ANNOTATIONS_PATH.fullmatch(path or "")
     if match is None:
-        raise PolicyError("gh api is not allowed except the documented calls; the resolve "
-                          "stage may read repos/<owner>/<repo>/check-runs/<id>/annotations")
+        raise PolicyError("gh api is not allowed except the documented calls; stages may read "
+                          "repos/<owner>/<repo>/check-runs/<id>/annotations")
     if not _same_repo(match.group(1), _checked_repository(policy)):
         raise PolicyError("gh api may read check-run annotations only in this cycle's repository")
-    _require_current_head(policy, "check run", match.group(2), cwd=cwd, run=run)
+    if policy.role == "resolve":
+        _require_current_head(policy, "check run", match.group(2), cwd=cwd, run=run)
 
 
 def _check_resolve_run_view(args: list[str], positional: list[str], seen: set[str],
@@ -3695,9 +3761,17 @@ def allowed_tool_patterns(policy: StagePolicy) -> list[str]:
     # no-consent inspection. These are not read-only executor patterns; the
     # immutable hook is their sole toolkit operation filter (see docstring).
     wildcards: list[str] = ["git *"]
-    prefixes += ["python3 -I -c", "printenv GIT_SSH_COMMAND", "printenv GIT_SSH"]
+    prefixes.append("python3 -I -c")
+    names = PRINTENV_NAMES if policy.tmpdir else PRINTENV_NAMES - {"TMPDIR"}
+    prefixes += [f"printenv {name}" for name in sorted(names)]
+    probes = sorted(_probe_programs(policy))
+    prefixes += [f"which {program}" for program in probes]
     if policy.repo and _SAFE_REPOSITORY.fullmatch(policy.repo):
         wildcards.append(f"gh api repos/{policy.repo}/issues/*/comments*")
+        if policy.role in _ALL:
+            # The hook validates the numeric ID, GET-only flags and repo.
+            path = f"repos/{policy.repo}/check-runs/*/annotations"
+            wildcards += [f"gh api {path}*", f"gh api * {path}*"]
     prefixes.append("git branch --show-current")
     if policy.role in GIT_SEARCH_ROLES:
         prefixes += [f"git {sub}" for sub in sorted(GIT_REVIEW_READ)]
@@ -3711,11 +3785,6 @@ def allowed_tool_patterns(policy: StagePolicy) -> list[str]:
     prefixes.append("gh api user --jq .login")
     if policy.role == "resolve":
         prefixes.append("gh api graphql")
-        if policy.repo and _SAFE_REPOSITORY.fullmatch(policy.repo):
-            # The annotations path ends in an ID, so it is matched with a
-            # wildcard rather than a word prefix; the hook checks the rest.
-            wildcards += [f"gh api repos/{policy.repo}/check-runs/*",
-                          f"gh api * repos/{policy.repo}/check-runs/*"]
     if policy.role in {"review", "rereview", "resolve"} and policy.tmpdir:
         validator = shlex.quote(policy.triage_validator_path)
         tmpdirs = dict.fromkeys((policy.tmpdir,
@@ -3763,11 +3832,10 @@ def allowed_tool_patterns(policy: StagePolicy) -> list[str]:
             op = entry["operation"]
             if entry.get("decision") == "allow" and op["tool"] in FILE_EDIT_TOOLS:
                 patterns.append(op["tool"])
-    if policy.tmpdir:
-        patterns.append("Bash(printenv TMPDIR:*)")
-        if policy.rtk:
-            patterns += ["Bash(rtk printenv TMPDIR:*)",
-                         "Bash(rtk proxy printenv TMPDIR:*)"]
+    for program in probes:
+        patterns.append(f"Bash({program} --version)")
+        if policy.rtk and program != "rtk":
+            patterns += [f"Bash(rtk {program} --version)", f"Bash(rtk proxy {program} --version)"]
     for prefix in prefixes:
         patterns.append(f"Bash({prefix}:*)")
         if policy.rtk:
