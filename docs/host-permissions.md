@@ -149,6 +149,8 @@ use the same argument guards as unquoted words. Pipes and semicolons may
 join table reads when each segment passes those guards. Expansions,
 redirections, inline Python and Git directory selection outside the
 workspace retain operation consent.
+Standalone `jq` filters with module directives retain operation consent
+because jq can load files through a search path declared inside the filter.
 In particular, an inherited `nullglob` cannot drop a validated word and move a
 sed execution script into its place (REV-007); `failglob` cannot change whether
 the command executes. No glob expansion is automatic, whatever `BASHOPTS` or
@@ -194,14 +196,19 @@ All stages may also use `gh pr view <n> --json … --jq …`, `gh run view`,
 `gh run list`, `gh api repos/<configured-owner>/<configured-repo>/check-runs/<id>/annotations`, and
 `gh api repos/<configured-owner>/<configured-repo>/issues/<n>/comments --paginate --jq …`.
 The comments API accepts GET only, with no fields or input body, and remains
-scoped to this repository. `printenv` accepts only `TMPDIR` (when the
+scoped to this repository. A URL passed to `gh pr view` must identify a
+pull request in the configured repository.
+`printenv` accepts only `TMPDIR` (when the
 dispatch supplies it), `HOME`, `LANG`, `GIT_SSH_COMMAND` and `GIT_SSH`.
 For example, `printenv GIT_SSH_COMMAND GIT_SSH` reads the transport settings.
 Bare `printenv` and other variable names retain consent. `which <tool>`
 and `<tool> --version` accept bare tools already available to the role.
 Automatic executable probes require a root-owned POSIX system installation
 with protected directories. Explicit executable paths and checkout-local
-or other untrusted PATH entries retain consent.
+or other untrusted PATH entries retain consent for built-in probes. A
+standalone `--version` invocation covered by configured tools, commands or
+verification entries uses that authorization and retains the command's
+other guards.
 
 `python3 -I -c …` data inspection accepts imports of `json` and `sys`, read-only
 `open` on a literal path or indexed `sys.argv`, JSON loading and pure data

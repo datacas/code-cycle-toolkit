@@ -149,10 +149,11 @@ The separate Claude/Codex comparison remains required and is recorded as
 
 | Converted refusal | Existing rows | Retained boundary |
 |---|---|---|
-| Ordinary quoting, regex escapes, Git exclude pathspecs and jq filters | PA-18, PA-19, PA-20, PA-21 | Validate parsed literal arguments. Expansions, redirections and inherited shell assignment syntax retain operation consent. |
+| Ordinary quoting, regex escapes, Git exclude pathspecs and jq filters | PA-18, PA-19, PA-20, PA-21 | Validate parsed literal arguments. Expansions, redirections, inherited shell assignment syntax and standalone jq module directives retain operation consent. |
 | Read-only semicolon sequences and pipelines | PA-19, PA-22 | Both parsers must agree on every segment. Each segment passes its role, option, path and credential checks. |
 | GitHub Actions run reads and check-run annotations | PA-21 | Repository scope and GET-only annotation flags apply across roles. Resolve retains its current-head and job ownership checks. |
-| Environment and executable probes | PA-18 | Fixed environment-name allowlist, role tools and trusted system locations. The hook checks these after Claude's dispatch permission match. |
+| `gh pr view` URL selector | PA-21 | Role contract: the URL must name a pull request in the configured repository, matching the repository scope of `--repo`. |
+| Environment and executable probes | PA-18 | Fixed environment-name allowlist, role tools and trusted system locations for built-in probes. Standalone version commands covered by explicit project configuration keep that authorization. The hook checks these after Claude's dispatch permission match. |
 
 The #561 regressions check the hook and generated Claude permission entries.
 A native Claude cycle needs a separate record in [Native parity runs](native-parity-runs.md).

@@ -1937,7 +1937,8 @@ def _inspection_shell(command: str, parsed: ParsedCommand, policy: StagePolicy,
             return False
         if credential_reason(words[1:], policy, cwd):
             return False
-        _check_words(words, ParsedCommand(words=words), policy, cwd=cwd, run=run)
+        _check_words(words, ParsedCommand(words=words), policy, cwd=cwd, run=run,
+                     standalone=False)
     return True
 
 
@@ -2261,7 +2262,7 @@ def _check_probe(words: list[str], parsed: ParsedCommand, policy: StagePolicy,
 
 
 def _check_words(words: list[str], parsed: ParsedCommand, policy: StagePolicy, *,
-                 cwd: str | None, run) -> None:
+                 cwd: str | None, run, standalone: bool = True) -> None:
     environment, command_words = split_environment(words)
     if environment:
         # `NAME=value program ...`: the prefix changes what the program does, so
@@ -2274,18 +2275,21 @@ def _check_words(words: list[str], parsed: ParsedCommand, policy: StagePolicy, *
                 raise _DockerDenied("docker needs the docker_host grant, which this "
                                     "dispatch does not have")
         raise PolicyError("a command with environment prefixes needs exact operation consent")
-    if words[0] == "which" or words[1:] == ["--version"]:
-        return _check_probe(words, parsed, policy, cwd)
     # User authorization never changes the publication or Git invariants.
     guarded_program = os.path.basename(words[0]).removesuffix(".exe")
-    if guarded_program == "git":
-        return _check_git(words[1:], policy, cwd=cwd, run=run)
-    if guarded_program == "gh":
-        return _check_gh(words[1:], policy, cwd=cwd, run=run)
     if guarded_program == "docker":
         if policy.static_only:
             raise PolicyError("native isolation unavailable: code-executing checks are not_verified")
         return _check_docker(words[1:], policy)
+    version_probe = words[1:] == ["--version"]
+    if ((words[0] == "which" and not version_probe)
+            or (version_probe and (not standalone or guarded_program in {"git", "gh"}
+                                   or not _explicit_command_authorization(words, policy)))):
+        return _check_probe(words, parsed, policy, cwd)
+    if guarded_program == "git":
+        return _check_git(words[1:], policy, cwd=cwd, run=run)
+    if guarded_program == "gh":
+        return _check_gh(words[1:], policy, cwd=cwd, run=run)
     if words[0] in policy.tools and not policy.static_only:
         return
     # The permission view (#311): exactly the runtime's command, no arguments
@@ -2344,7 +2348,8 @@ def _check_words(words: list[str], parsed: ParsedCommand, policy: StagePolicy, *
             check_date(words[1:])
         elif program == "ps":
             check_ps(words[1:])
-        if cwd and not _read_paths_allowed(read_operands(words), policy, cwd):
+        operands = read_operands(words)
+        if cwd and not _read_paths_allowed(operands, policy, cwd):
             raise PolicyError("reading outside the stage workspace needs operation consent")
         return
     raise PolicyError(f"{program!r} is not in the {policy.role} stage's command table")
@@ -2578,6 +2583,9 @@ def check_ps(args: list[str]) -> None:
                               "a read-only form; it is not allowed")
 
 
+_JQ_MODULE_HEADER = re.compile(r"(?:\s|#[^\n]*\n)*(?:module|import|include)\b")
+
+
 def read_operands(words: list[str]) -> list[str]:
     """File operands of the read tools, excluding filters and option data.
 
@@ -2636,13 +2644,13 @@ def read_operands(words: list[str]) -> list[str]:
                             separator = "=" if value else ""
                             break
             elif program == "jq":
-                if name in {"--arg", "--argjson", "--slurpfile", "--rawfile"}:
-                    count, path_value = 2, name in {"--slurpfile", "--rawfile"}
+                if name in {"--arg", "--argjson", "--argfile", "--slurpfile", "--rawfile"}:
+                    count, path_value = 2, name in {"--argfile", "--slurpfile", "--rawfile"}
                 elif name in {"-f", "--from-file"}:
                     pattern_seen = True
                     count, path_value = 1, True
-                elif name in {"-L", "--indent"}:
-                    count, path_value = 1, name == "-L"
+                elif name in {"-L", "--library-path", "--indent"}:
+                    count, path_value = 1, name != "--indent"
                 elif word.startswith(("-f", "-L")):
                     pattern_seen |= word.startswith("-f")
                     count, path_value, separator, value = 1, True, "=", word[2:]
@@ -2657,6 +2665,9 @@ def read_operands(words: list[str]) -> list[str]:
                     paths.append(values[-1])
             continue
         if not pattern_seen:
+            # jq module headers can select files through their own search paths.
+            if program == "jq" and _JQ_MODULE_HEADER.match(word):
+                raise ConsentRequired("jq filters with module directives need operation consent")
             pattern_seen = True
         elif word != "-":
             paths.append(word)

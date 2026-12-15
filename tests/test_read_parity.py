@@ -110,6 +110,50 @@ class ReadParityTests(unittest.TestCase):
                 self.assertFalse(sp.check("git --version", policy, cwd=directory).allowed)
                 self.assertFalse(sp.check("which git", policy, cwd=directory).allowed)
 
+    @patch.object(sp, "_trusted_probe_executable", return_value=False)
+    def test_explicit_version_commands_keep_their_project_authorization(self, probe):
+        policy = sp.StagePolicy(role="resolve", tools=("node",), commands=("pnpm --version",),
+                                test_command="make test", verify_prefixes=("basedpyright",))
+        for command in ("node --version", "pnpm --version", "basedpyright --version"):
+            with self.subTest(command=command):
+                self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
+        probe.assert_not_called()
+        for command in ("node --version", "pnpm --version", "basedpyright --version",
+                        "make --version"):
+            with self.subTest(command=command):
+                self.assertFalse(sp.check(command, replace(policy, static_only=True),
+                                          cwd=str(ROOT)).allowed)
+        self.assertFalse(sp.check("make --version", policy, cwd=str(ROOT)).allowed)
+        self.assertFalse(sp.check("node --version | head", policy, cwd=str(ROOT)).allowed)
+        probe.return_value = True
+        self.assertTrue(sp.check("docker --version", replace(policy, tools=("docker",)),
+                                 cwd=str(ROOT)).needs_docker)
+
+    def test_jq_module_directives_need_consent_for_standalone_and_compound_reads(self):
+        policy = sp.StagePolicy(role="review", rtk=True)
+        for program in ('import "fixture" as sample; null', 'include "fixture"; null',
+                        'module {}; include "fixture"; null',
+                        '# annotate the filter\n include "fixture"; null'):
+            for prefix in ("jq -n", "rtk proxy jq -n", "git status | jq -n",
+                           "jq -n --argfile data sample.json"):
+                command = f"{prefix} '{program}'"
+                with self.subTest(command=command):
+                    decision = sp.check(command, policy, cwd=str(ROOT))
+                    self.assertFalse(decision.allowed)
+                    reason = ("shell syntax needs operation consent" if "\n" in program
+                              else "jq filters with module directives")
+                    self.assertIn(reason, decision.reason)
+                    self.assertTrue(sp.check(command, self.consented(policy, command, str(ROOT)),
+                                             cwd=str(ROOT)).allowed)
+        for command in ("""jq -n '"include examples"'""", "jq '.include' sample.json",
+                        """jq --arg text 'include "fixture"' '.' sample.json"""):
+            with self.subTest(command=command):
+                self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
+        for command in ("jq --library-path ../outside .", "jq --argfile data ../outside.json ."):
+            with self.subTest(command=command):
+                self.assertEqual("reading outside the stage workspace needs operation consent",
+                                 sp.check(command, policy, cwd=str(ROOT)).reason)
+
     @unittest.skipIf(os.name == "nt", "POSIX Bash baselines; native Windows parity is separate")
     def test_hook_matches_direct_command_baselines_for_both_executor_policies(self):
         # This executes the shared hook, not a native Claude/Codex dispatch.
