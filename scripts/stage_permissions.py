@@ -3863,12 +3863,19 @@ def allowed_tool_patterns(policy: StagePolicy) -> list[str]:
         # The hook validates names and resolved paths, including symlinks.
         for tmpdir in (policy.tmpdir, str(Path(policy.tmpdir).resolve(strict=False))):
             root = _absolute_rule_path(tmpdir)
-            patterns += [f"Edit({root}/{name})" for name in TMPDIR_HELPER_FILES]
-            patterns += [f"Edit({root}/claude-*/{name})" for name in TMPDIR_HELPER_FILES]
+            if policy.role in WRITING_ROLES:
+                # Implement/resolve agents may use arbitrary scratch files in
+                # their isolated per-dispatch directory. The operation hook
+                # still protects credentials and .git paths.
+                patterns.append(f"Edit({root}/**)")
+            else:
+                patterns += [f"Edit({root}/{name})" for name in TMPDIR_HELPER_FILES]
+                patterns += [f"Edit({root}/claude-*/{name})" for name in TMPDIR_HELPER_FILES]
             patterns += [f"Read({root}/**)"]
             if policy.role in REVIEW_ROLES:
                 patterns += [f"Read({root}/delta.diff)", f"Read({root}/claude-*/delta.diff)"]
-            patterns += [f"Edit({root}/*.log)", f"Edit({root}/claude-*/*.log)"]
+            if policy.role not in WRITING_ROLES:
+                patterns += [f"Edit({root}/*.log)", f"Edit({root}/claude-*/*.log)"]
         patterns += [pattern.replace("Edit(", "Write(") for pattern in list(patterns)
                      if pattern.startswith("Edit(")]
     return list(dict.fromkeys(patterns))
