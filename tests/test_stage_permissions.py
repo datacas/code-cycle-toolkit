@@ -1090,6 +1090,15 @@ class AllowedToolsTests(PolicyTestCase):
             self.assertTrue(sp.check_file_edit(
                 "Write", {"file_path": str(self.tmpdir / "yamlcheck.py")},
                 self.policy(role)).allowed)
+            for state_path in (
+                    self.tmpdir / "claude-1000" / "claude-settings-session.json",
+                    self.tmpdir / "claude-1000" / "tasks" / "task.output",
+                    self.tmpdir / "claude-1000" / "bash-edit-diff" / "change.diff"):
+                with self.subTest(role=role, state_path=state_path):
+                    decision = sp.check_file_edit(
+                        "Write", {"file_path": str(state_path)}, self.policy(role))
+                    self.assertFalse(decision.allowed)
+                    self.assertEqual("claude_session_state", decision.rule)
         for role in ("review", "rereview", "issue_review"):
             patterns = self.patterns(role)
             self.assertNotIn(f"Edit({root}/**)", patterns)

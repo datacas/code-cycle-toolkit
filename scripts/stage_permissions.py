@@ -1205,6 +1205,23 @@ def is_tmpdir_helper(path: str, tmpdir: str | None) -> bool:
             and helper_in_tmpdir(resolved.name, resolved.parent))
 
 
+def is_claude_session_state(path: str, tmpdir: str | None) -> bool:
+    """Whether path targets Claude-managed state inside the dispatch TMPDIR."""
+    if not inside_tmpdir(path, tmpdir):
+        return False
+    assert tmpdir is not None
+    root = Path(tmpdir).resolve(strict=True)
+    resolved = Path(path).resolve(strict=False)
+    try:
+        parts = resolved.relative_to(root).parts
+    except ValueError:
+        return False
+    if not parts or re.fullmatch(r"claude-\d+", parts[0]) is None or len(parts) < 2:
+        return False
+    return (re.fullmatch(r"claude-settings-.*\.json", parts[-1]) is not None
+            or parts[1] in {"tasks", "bash-edit-diff"})
+
+
 def inside_tmpdir(path: str, tmpdir: str | None) -> bool:
     """Whether `path` resolves strictly inside the dispatch's temporary directory.
 
@@ -2173,6 +2190,14 @@ def check_file_edit(tool_name: str, tool_input, policy: StagePolicy, *,
         path = (tool_input or {}).get(FILE_EDIT_TOOLS[tool_name])
         if not isinstance(path, str) or not path.strip():
             raise PolicyError("the edit names no file")
+        absolute_path = path
+        if not os.path.isabs(absolute_path):
+            if not cwd:
+                raise PolicyError("a relative path needs the working directory")
+            absolute_path = os.path.join(cwd, absolute_path)
+        if is_claude_session_state(absolute_path, policy.tmpdir):
+            return Decision(False, "Claude's session settings, tasks and edit-diff state are not stage scratch files",
+                            rule="claude_session_state")
         protected = credential_reason([path], policy, cwd)
         if protected:
             return Decision(False, protected, rule="credential_guard")
@@ -2182,12 +2207,8 @@ def check_file_edit(tool_name: str, tool_input, policy: StagePolicy, *,
         if policy.role not in WRITING_ROLES and not is_tmpdir_helper(path, policy.tmpdir):
             raise PolicyError(f"a {policy.role} stage edits only its comment, report, reply "
                               "and check-log files in $TMPDIR")
-        if not os.path.isabs(path):
-            if not cwd:
-                raise PolicyError("a relative path needs the working directory")
-            path = os.path.join(cwd, path)
-        literal = Path(os.path.normpath(path))
-        resolved = Path(path).resolve(strict=False)
+        literal = Path(os.path.normpath(absolute_path))
+        resolved = Path(absolute_path).resolve(strict=False)
         for candidate in (literal, resolved):
             # Windows also reaches `.git` as `.git.`, `.git ` and `.git::$INDEX_ALLOCATION`.
             if any(part.casefold().split(":", 1)[0].rstrip(" .") == ".git"
