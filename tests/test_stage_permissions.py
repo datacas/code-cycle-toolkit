@@ -1093,12 +1093,18 @@ class AllowedToolsTests(PolicyTestCase):
             for state_path in (
                     self.tmpdir / "claude-1000" / "claude-settings-session.json",
                     self.tmpdir / "claude-1000" / "tasks" / "task.output",
-                    self.tmpdir / "claude-1000" / "bash-edit-diff" / "change.diff"):
+                    self.tmpdir / "claude-1000" / "-tmp-dispatch" / "session-id"
+                    / "tasks" / "task.output",
+                    self.tmpdir / "claude-1000" / "bash-edit-diff" / "change.diff",
+                    self.tmpdir / "claude-settings-top-level.json",
+                    self.tmpdir / "tasks" / "task.output",
+                    self.tmpdir / "nested" / "TaSkS" / "task.output",
+                    self.tmpdir / "nested" / "CLAUDE-SETTINGS-case.JSON"):
                 with self.subTest(role=role, state_path=state_path):
                     decision = sp.check_file_edit(
                         "Write", {"file_path": str(state_path)}, self.policy(role))
                     self.assertFalse(decision.allowed)
-                    self.assertEqual("claude_session_state", decision.rule)
+                    self.assertEqual("edit_rule", decision.rule)
         for role in ("review", "rereview", "issue_review"):
             patterns = self.patterns(role)
             self.assertNotIn(f"Edit({root}/**)", patterns)
@@ -1108,6 +1114,17 @@ class AllowedToolsTests(PolicyTestCase):
             self.assertFalse(sp.check_file_edit(
                 "Write", {"file_path": str(self.tmpdir / "yamlcheck.py")},
                 self.policy(role)).allowed)
+
+    def test_exact_consent_can_authorize_claude_session_state_edits(self) -> None:
+        target = str(self.tmpdir / "claude-1000" / "nested" / "tasks" / "task.output")
+        policy = self.policy("resolve")
+        tool_input = {"file_path": target}
+        exact = sp.operation("Write", tool_input, policy, cwd=self.directory.name)
+        consented = replace(policy, command_permissions=({"operation": exact,
+                                                         "decision": "allow"},))
+
+        self.assertTrue(sp.check_file_edit("Write", tool_input, consented,
+                                           cwd=self.directory.name).allowed)
 
     def test_an_absolute_rule_path_has_the_root_anchor_claude_expects(self) -> None:
         self.assertEqual("//tmp/code-cycle-tmp-x", sp._absolute_rule_path("/tmp/code-cycle-tmp-x/"))

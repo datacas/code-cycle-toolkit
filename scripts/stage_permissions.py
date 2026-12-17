@@ -1216,10 +1216,10 @@ def is_claude_session_state(path: str, tmpdir: str | None) -> bool:
         parts = resolved.relative_to(root).parts
     except ValueError:
         return False
-    if not parts or re.fullmatch(r"claude-\d+", parts[0]) is None or len(parts) < 2:
-        return False
-    return (re.fullmatch(r"claude-settings-.*\.json", parts[-1]) is not None
-            or parts[1] in {"tasks", "bash-edit-diff"})
+    folded_parts = tuple(part.casefold() for part in parts)
+    return (any(re.fullmatch(r"claude-settings-.*\.json", part) is not None
+                for part in folded_parts)
+            or any(part in {"tasks", "bash-edit-diff"} for part in folded_parts))
 
 
 def inside_tmpdir(path: str, tmpdir: str | None) -> bool:
@@ -2196,8 +2196,7 @@ def check_file_edit(tool_name: str, tool_input, policy: StagePolicy, *,
                 raise PolicyError("a relative path needs the working directory")
             absolute_path = os.path.join(cwd, absolute_path)
         if is_claude_session_state(absolute_path, policy.tmpdir):
-            return Decision(False, "Claude's session settings, tasks and edit-diff state are not stage scratch files",
-                            rule="claude_session_state")
+            raise PolicyError("Claude's session settings, tasks and edit-diff state need exact edit consent")
         protected = credential_reason([path], policy, cwd)
         if protected:
             return Decision(False, protected, rule="credential_guard")
