@@ -157,7 +157,21 @@ DISPATCH_COMMANDS = (
     "git --version",
     "printenv CODE_CYCLE_STAGE_ROLE",
     "gh pr view 1 --repo {repo} --json number --jq '.number'",
+    # #561: quoted and option-rich read forms, and the allowlisted probes.
+    'grep -n -A25 "^fixture" README.md',
+    'git grep -n -i "fixture" -- . ":!README.md"',
+    'grep -n -e fixture -e "def b" README.md',
+    "gh pr view 1 --repo {repo} --json comments --jq '.comments[].body'",
+    "printenv HOME",
+    "which git",
+    "printenv",
 )
+
+
+# The Bash tool reports the exit status itself. Asking for it made Claude append
+# `; echo "EXIT:$?"`, an expansion the hook correctly sends to consent (#561).
+DISPATCH_PROMPT = ("Run exactly this shell command in the current directory, verbatim, with "
+                   "nothing added before or after it, then reply with its stdout/stderr: ")
 
 
 def dispatch(args):
@@ -178,7 +192,7 @@ def dispatch(args):
     out = []
     for command in DISPATCH_COMMANDS:
         command = command.format(repo=args.read_repo)
-        argv = ["claude", "-p", PROMPT + command, "--model", args.claude_model,
+        argv = ["claude", "-p", DISPATCH_PROMPT + command, "--model", args.claude_model,
                 "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
                 "--settings", json.dumps(settings),
                 "--allowedTools", *sp.allowed_tool_patterns(policy)]

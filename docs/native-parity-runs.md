@@ -94,8 +94,12 @@ row. `claude_listed_denials` greater than 0 on a `toolkit_hook` row is the
 native evidence that Claude lists a hook's `deny` among its own denials, which
 the toolkit recorded twice before #550. A `claude_permission` row on a command
 the hook allowed is a gap in the dispatch's `--allowedTools`: file it with the
-output. The quoted, `-e`, `$TMPDIR` and compound forms stay `toolkit_hook`
-under #524; `git grep -n -A3` runs.
+output. Since #561, quoted literal reads (`git grep`, `grep`, `gh pr view --jq`), `-e` and
+`:!` pathspecs, the allowlisted `printenv` names and `which`/`--version` probes run;
+`$TMPDIR` expansions, an unlisted `printenv` and bare `printenv` keep their consent
+question. `dispatch` asks Claude to run each command verbatim with nothing
+appended: asking for the exit code made it add `; echo "EXIT:$?"`, which the
+hook correctly refers to consent.
 
 `dispatch` does not cover PA-53, the stage's own pull request named by number
 (`gh pr edit <n>`, `gh pr comment <n>`). Allowing it needs an open pull request
@@ -173,3 +177,22 @@ Limits of this comparison:
   its own `permission_denials` (one entry, two for `git --version` and
   `printenv CODE_CYCLE_STAGE_ROLE`), and none was recorded as
   `claude_permission`. PA-53 was not part of the run (see the #550 section).
+- 2026-12-17, #561 (merged as `a046e3d`, PR #612): `dispatch` from `main` at
+  `a046e3d`, outside any cycle, Claude Code 2.1.351, implement-stage policy.
+  All sixteen `DISPATCH_COMMANDS` rows pass with `recorded_claude_permission`
+  0. Ran: `git grep -n "def require_security" -- .`,
+  `git grep -n -e init -e "fixture" -- .`, `grep -n "fixture" README.md`,
+  `git grep -n -A3 fixture -- .`, `git ls-files | head -200; wc -l README.md`,
+  `git --version`, `gh pr view 1 --json number --jq '.number'`,
+  `grep -n -A25 "^fixture" README.md`, `git grep -n -i "fixture" -- . ":!README.md"`,
+  `grep -n -e fixture -e "def b" README.md`,
+  `gh pr view 1 --json comments --jq '.comments[].body'`, `printenv HOME` and
+  `which git`, each with no consent stop and no denial. Refused by
+  `toolkit_hook` with a consent question, as intended:
+  `git diff --output=$TMPDIR/wip.diff` (expansion), `printenv CODE_CYCLE_STAGE_ROLE`
+  (not on the allowlist) and bare `printenv`. An earlier run with the old prompt
+  showed refusals on quoted reads; the stream showed Claude had appended
+  `; echo "EXIT:$?"` and then ran the verbatim command, so the prompt was fixed
+  rather than the hook. `gh run view` was not exercised (no run id in the
+  fixture); it is covered by `tests/test_read_parity.py`. This is the native
+  evidence for AC-3 of #561.
