@@ -1,4 +1,4 @@
-"""Regression coverage for the ordinary reads in #524."""
+"""Regression coverage for ordinary reads in #524 and #561."""
 from __future__ import annotations
 
 import json
@@ -19,11 +19,140 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import stage_permissions as sp
 
 
+READ_ROLES = ("implement", "resolve", "review", "rereview", "issue_review",
+              "security", "verify", "bootstrap", "coordinate")
+
+
 class ReadParityTests(unittest.TestCase):
     def consented(self, policy, command, cwd):
         entry = {"operation": sp.operation("Bash", {"command": command}, policy, cwd),
                  "decision": "allow"}
         return replace(policy, command_permissions=(entry,))
+
+    def test_issue_561_reads_reach_the_hook_through_claude_patterns(self):
+        examples = (
+            'git grep -n "trusted_authors" .code-cycle.yml',
+            'git grep -n -i "x" -- docs src',
+            'git grep -n -i x -- . ":!docs/file.md"',
+            "git grep -E -c -w -e x -- . ':(exclude)docs/file.md'",
+            "git grep -F -l -e x -- docs",
+            'grep -n "version" docs/orchestration-result.md',
+            'grep -n -A25 "^def block" tests/test_run_cycle.py',
+            'grep -n -e a -e "def b" file',
+            "grep -r -E -B 2 --include='*.py' -- needle scripts",
+            "grep -C 3 -w -F -- needle file",
+            "grep -c needle file", "grep -l needle file",
+            'gh pr view 555 --repo owner/repo --json comments --jq ".comments[].body"',
+            "gh pr view 555 --json comments --jq '.comments[] | {body}'",
+            'gh run view 123 --repo owner/repo --log-failed',
+            "gh run list --repo owner/repo --json number --jq '.[].number'",
+            "gh api repos/owner/repo/check-runs/8/annotations --jq '.[].message'",
+            "printenv HOME LANG TMPDIR", "which git grep", "git --version", "grep --version",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.json"
+            for role in READ_ROLES:
+                policy = sp.StagePolicy(role=role, repo="owner/repo", change_request_id="555",
+                                        tmpdir=directory, rtk=True)
+                path.write_text(policy.to_json(), encoding="utf-8")
+                patterns = [p[5:-1] for p in sp.allowed_tool_patterns(policy) if p.startswith("Bash(")]
+                for wrapper in ("", "rtk ", "rtk proxy "):
+                    for example in examples:
+                        command = wrapper + example
+                        with self.subTest(role=role, command=command), \
+                                patch.object(sp, "GITHUB_FIELD", return_value="a" * 40), \
+                                patch.object(sp, "_trusted_probe_executable", return_value=True):
+                            self.assertTrue(any(
+                                command == pattern or
+                                pattern.endswith(":*") and command.startswith(pattern[:-2] + " ") or
+                                fnmatch.fnmatchcase(command, pattern)
+                                for pattern in patterns
+                            ), command)
+                            result = io.StringIO()
+                            event = {"tool_name": "Bash", "cwd": str(ROOT),
+                                     "tool_input": {"command": command}}
+                            self.assertEqual(0, sp.hook_main([str(path)], io.StringIO(json.dumps(event)), result))
+                            self.assertEqual("", result.getvalue())
+
+    def test_issue_561_compound_reads_and_expansions(self):
+        policy = sp.StagePolicy(role="review", repo="owner/repo", tmpdir="/tmp/dispatch")
+        for source in ("git status -sb; git log --oneline -3; git diff --stat; printenv TMPDIR",
+                       "printenv TMPDIR; git status -sb | head -5",
+                       """git status | grep -E 'foo|bar;baz'"""):
+            with self.subTest(source=source):
+                self.assertTrue(sp.check(source, policy, cwd=str(ROOT)).allowed)
+        for source in ('grep -n "$(printf word)" AGENTS.md', 'grep -n "$VAR" AGENTS.md',
+                       'grep -n "`printf word`" AGENTS.md', "grep -n word *.md",
+                       'cat "$TMPDIR/output" | head', "git status && head AGENTS.md",
+                       "git status; grep word *.md", "git status |& head",
+                       "git status; grep word /outside/file",
+                       "gh pr view https://github.com/other/repo/pull/555 --json comments",
+                       "gh run list --repo other/repo",
+                       "gh api repos/other/repo/check-runs/8/annotations"):
+            with self.subTest(source=source):
+                self.assertFalse(sp.check(source, policy, cwd=str(ROOT)).allowed)
+
+    @unittest.skipUnless(os.name == "posix" and Path("/usr/bin/git").is_file(), "needs system Git")
+    def test_issue_561_executable_probes_keep_untrusted_locations_on_consent(self):
+        policy = sp.StagePolicy(role="review")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            program = work / "git"
+            program.write_text("", encoding="utf-8")
+            program.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+                self.assertTrue(sp.check("git --version", policy, cwd=directory).allowed)
+                self.assertTrue(sp.check("which git", policy, cwd=directory).allowed)
+                for source in ("./git --version", "which ./git", "which python3",
+                               "python3 --version", "printenv", "printenv DATABASE_URL"):
+                    self.assertFalse(sp.check(source, policy, cwd=directory).allowed, source)
+            with patch.dict(os.environ, {"PATH": ".:/usr/bin:/bin"}):
+                self.assertFalse(sp.check("git --version", policy, cwd=directory).allowed)
+                self.assertFalse(sp.check("which git", policy, cwd=directory).allowed)
+
+    @patch.object(sp, "_trusted_probe_executable", return_value=False)
+    def test_explicit_version_commands_keep_their_project_authorization(self, probe):
+        policy = sp.StagePolicy(role="resolve", tools=("node",), commands=("pnpm --version",),
+                                test_command="make test", verify_prefixes=("basedpyright",))
+        for command in ("node --version", "pnpm --version", "basedpyright --version"):
+            with self.subTest(command=command):
+                self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
+        probe.assert_not_called()
+        for command in ("node --version", "pnpm --version", "basedpyright --version",
+                        "make --version"):
+            with self.subTest(command=command):
+                self.assertFalse(sp.check(command, replace(policy, static_only=True),
+                                          cwd=str(ROOT)).allowed)
+        self.assertFalse(sp.check("make --version", policy, cwd=str(ROOT)).allowed)
+        self.assertFalse(sp.check("node --version | head", policy, cwd=str(ROOT)).allowed)
+        probe.return_value = True
+        self.assertTrue(sp.check("docker --version", replace(policy, tools=("docker",)),
+                                 cwd=str(ROOT)).needs_docker)
+
+    def test_jq_module_directives_need_consent_for_standalone_and_compound_reads(self):
+        policy = sp.StagePolicy(role="review", rtk=True)
+        for program in ('import "fixture" as sample; null', 'include "fixture"; null',
+                        'module {}; include "fixture"; null',
+                        '# annotate the filter\n include "fixture"; null'):
+            for prefix in ("jq -n", "rtk proxy jq -n", "git status | jq -n",
+                           "jq -n --argfile data sample.json"):
+                command = f"{prefix} '{program}'"
+                with self.subTest(command=command):
+                    decision = sp.check(command, policy, cwd=str(ROOT))
+                    self.assertFalse(decision.allowed)
+                    reason = ("shell syntax needs operation consent" if "\n" in program
+                              else "jq filters with module directives")
+                    self.assertIn(reason, decision.reason)
+                    self.assertTrue(sp.check(command, self.consented(policy, command, str(ROOT)),
+                                             cwd=str(ROOT)).allowed)
+        for command in ("""jq -n '"include examples"'""", "jq '.include' sample.json",
+                        """jq --arg text 'include "fixture"' '.' sample.json"""):
+            with self.subTest(command=command):
+                self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
+        for command in ("jq --library-path ../outside .", "jq --argfile data ../outside.json ."):
+            with self.subTest(command=command):
+                self.assertEqual("reading outside the stage workspace needs operation consent",
+                                 sp.check(command, policy, cwd=str(ROOT)).reason)
 
     @unittest.skipIf(os.name == "nt", "POSIX Bash baselines; native Windows parity is separate")
     def test_hook_matches_direct_command_baselines_for_both_executor_policies(self):
@@ -87,6 +216,10 @@ class ReadParityTests(unittest.TestCase):
                         automatic = command in {
                             "git diff HEAD..HEAD --stat", "git diff HEAD -- scripts/",
                             "git show HEAD:AGENTS.md | grep parity",
+                            r'git show HEAD:AGENTS.md | grep -n "parity\|consent"',
+                            r'git show HEAD:AGENTS.md | grep -n "\.\|\bparity\b"',
+                            "gh pr view 7 --json headRefOid --jq '.headRefOid'",
+                            "gh api repos/owner/repo/issues/524/comments --paginate --jq '.[].body'",
                             "printenv GIT_SSH_COMMAND GIT_SSH",
                             "python3 -m unittest tests.test_fixture",
                             "python3 -m unittest discover -s tests",
@@ -114,13 +247,10 @@ class ReadParityTests(unittest.TestCase):
         self.assertIn("--allowedTools", records[0]["reason"])
         self.assertIn("permissions.allow/deny", records[0]["reason"])
 
-    def test_long_read_filter_has_an_exact_consent_identity(self):
+    def test_long_read_filter_is_literal(self):
         policy = sp.StagePolicy(role="review")
         command = "grep -n '" + "a" * 512 + "' AGENTS.md"
-        self.assertFalse(sp.check(command, policy, cwd=str(ROOT)).allowed)
-        current = self.consented(policy, command, str(ROOT))
-        self.assertTrue(sp.check(command, current, cwd=str(ROOT)).allowed)
-        self.assertFalse(sp.check(command.replace("aaa", "baa", 1), current, cwd=str(ROOT)).allowed)
+        self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
 
     def test_glob_dialects_cannot_hide_option_named_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -202,23 +332,24 @@ class ReadParityTests(unittest.TestCase):
             policy = sp.StagePolicy(role=role, rtk=True, repo="owner/repo")
             for wrapper in ("", "rtk ", "rtk proxy "):
                 for command in ("git status", "git -C . diff --stat", "cat AGENTS.md | head",
-                                "git show HEAD:AGENTS.md | grep parity"):
-                    with self.subTest(role=role, command=wrapper + command):
-                        self.assertTrue(sp.check(wrapper + command, policy, cwd=str(ROOT)).allowed)
-                for command in ('cat "AGENTS.md"', "cat 'AGENTS.md'", r"cat AGENTS\.md",
-                                "cat AGENTS.*", "cat {AGENTS,README}.md", "cat ~/AGENTS.md",
-                                "cat AGENTS.md > result.txt", "git -C / status",
-                                # Bash drops unquoted backslashes: a native
-                                # Windows path changes argv and keeps consent.
-                                r"cat D:\a\AGENTS.md", r"git -C D:\a diff --stat",
-                                "git rev-parse @{u}", "cat AGENTS.md | grep 'parity'",
-                                "python3 -I -c 'print(1)'",
-                                'git branch "--show-current"', 'git worktree "list"',
+                                "git show HEAD:AGENTS.md | grep parity", 'cat "AGENTS.md"',
+                                "cat 'AGENTS.md'", r"cat AGENTS\.md",
+                                "cat AGENTS.md | grep 'parity'", 'git branch "--show-current"',
                                 'gh pr --repo owner/repo view 7 --json headRefOid --jq ".headRefOid"',
-                                'gh search issues "parity" --repo owner/repo',
                                 "gh --repo owner/repo pr view 7 --json headRefOid --jq '.headRefOid'"):
                     with self.subTest(role=role, command=wrapper + command):
+                        self.assertTrue(sp.check(wrapper + command, policy, cwd=str(ROOT)).allowed)
+                for command in ("cat AGENTS.*", "cat {AGENTS,README}.md", "cat ~/AGENTS.md",
+                                "cat AGENTS.md > result.txt", "git -C / status",
+                                "git rev-parse @{u}", "python3 -I -c 'print(1)'"):
+                    with self.subTest(role=role, command=wrapper + command):
                         self.assertFalse(sp.check(wrapper + command, policy, cwd=str(ROOT)).allowed)
+                for command in (r"cat D:\a\AGENTS.md", r"git -C D:\a diff --stat"):
+                    with self.subTest(role=role, command=wrapper + command):
+                        # POSIX parses the path as one escaped relative word.
+                        # Windows preserves backslashes for its path guard.
+                        self.assertEqual(os.name != "nt",
+                                         sp.check(wrapper + command, policy, cwd=str(ROOT)).allowed)
 
     @unittest.skipIf(os.name == "nt", "POSIX paths")
     def test_simple_reads_of_own_stage_artefacts_need_no_consent(self):
@@ -247,8 +378,9 @@ class ReadParityTests(unittest.TestCase):
                     simple = [f"tail -n 20 {output}", f"wc -l {output}",
                               f"tail -n 20 {output} | grep Ran"]
                     if tool_results:
-                        simple += [f"cat {saved}", f"head -n 5 {saved}", f"cat {saved} | head"]
-                    complex_forms = [f"cat '{saved}'", f"cat {results}/*.txt",
+                        simple += [f"cat {saved}", f"head -n 5 {saved}", f"cat {saved} | head",
+                                   f"cat '{saved}'"]
+                    complex_forms = [f"cat {results}/*.txt",
                                      f"python3 -I -c 'print(1)' {output}",
                                      f"timeout 240 tail -f {output}", f"cat {other / 'saved.txt'}"]
                     for command in simple:
@@ -458,7 +590,7 @@ class ReadParityTests(unittest.TestCase):
             self.assertIn(command, page)
         self.assertIn("#524", audit)
 
-    def test_issue_commands_follow_the_owner_simple_word_decision(self):
+    def test_issue_commands_follow_the_literal_word_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
             policy = sp.StagePolicy(role="review", repo="owner/repo", tmpdir=directory,
                                     test_command="python3 -m unittest discover -s tests",
@@ -495,6 +627,10 @@ class ReadParityTests(unittest.TestCase):
                             f"git -C {ROOT.as_posix()} merge-base HEAD origin/main",
                             f"git -C {ROOT.as_posix()} grep -n parity -- docs/",
                             "git show HEAD:AGENTS.md | grep parity",
+                            r'git show HEAD:AGENTS.md | grep -n "parity\|consent"',
+                            r'git show HEAD:AGENTS.md | grep -n "\.\|\bparity\b"',
+                            "gh pr view 7 --json headRefOid --jq '.headRefOid'",
+                            "gh api repos/owner/repo/issues/524/comments --paginate --jq '.[].body'",
                             "printenv GIT_SSH_COMMAND GIT_SSH",
                             "python3 -m unittest tests.test_read_parity",
                             "python3 -m unittest discover -s tests",
@@ -594,16 +730,15 @@ class ReadParityTests(unittest.TestCase):
                             self.assertIn("[layer=toolkit_hook]", output["permissionDecisionReason"])
                             self.assertNotIn("could not", output["permissionDecisionReason"])
 
-    def test_literal_braces_and_double_quote_backslashes_keep_consent(self):
+    @unittest.skipIf(os.name == "nt", "POSIX Bash backslashes")
+    def test_literal_braces_and_double_quote_backslashes_skip_consent(self):
         policy = sp.StagePolicy(role="review", rtk=True)
         for wrapper in ("", "rtk ", "rtk proxy "):
             for pattern in (r'"parity\|consent"', r'"\."', r'"\b"', r'"\["',
                             r'"\{a,b\}"', '"{a,b}"', "'{a,b}'", r'\{a,b\}'):
                 with self.subTest(wrapper=wrapper, pattern=pattern):
                     command = wrapper + "git show HEAD:AGENTS.md | grep -n " + pattern
-                    self.assertFalse(sp.check(command, policy, cwd=str(ROOT)).allowed)
-                    current = self.consented(policy, command, str(ROOT))
-                    self.assertTrue(sp.check(command, current, cwd=str(ROOT)).allowed)
+                    self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
 
     @unittest.skipIf(os.name == "nt", "POSIX Bash argv comparison")
     def test_double_quote_backslashes_match_bash_argv(self):

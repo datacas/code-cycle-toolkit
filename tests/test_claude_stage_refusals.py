@@ -62,11 +62,11 @@ OWN_PUBLICATION = (
     "gh pr edit 549 --repo owner/repo --body-file $TMPDIR/report.md",
     "gh pr comment 549 --body-file $TMPDIR/pr-comment.md",
 )
-#: #524: these stay free of consent; everything else above keeps asking.
-CONSENT_FREE = frozenset({
-    "git grep -n -A3 receipt -- scripts", "git grep -n -B2 receipt -- scripts",
-    "git grep -n -o receipt -- scripts",
-    "gh pr view 549 --json headRefOid,body --jq .headRefOid",
+#: #561 admits literal reads while preserving the original consent routes.
+CONSENT_REQUIRED = frozenset({
+    'git grep -n -F "prefix=\\"diff-" -- scripts',
+    "git diff --output=$TMPDIR/wip.diff",
+    "printenv CODE_CYCLE_STAGE_ROLE",
 })
 
 
@@ -182,16 +182,17 @@ class ReportedCommandTests(StageFixture):
                     self.assertTrue(claude_admits(command, sp.allowed_tool_patterns(current)),
                                     sp.allowed_tool_patterns(current))
 
-    def test_524_consent_boundaries_are_kept(self):
+    @mock.patch.object(sp, "_trusted_probe_executable", return_value=True)
+    def test_561_literal_reads_and_remaining_consent_boundaries(self, _trusted_probe):
         policy = self.policy(change_request_id="549")
         for command in REPORTED_486 + REPORTED_503:
             with self.subTest(command=command):
-                self.assertEqual(command in CONSENT_FREE,
+                self.assertEqual(command not in CONSENT_REQUIRED,
                                  sp.check(command, policy, cwd=str(self.cwd)).allowed)
 
     def test_the_refusals_come_from_the_toolkit_hook(self):
         policy = self.policy(change_request_id="549")
-        for command in sorted(set(REPORTED_486 + REPORTED_503) - CONSENT_FREE):
+        for command in sorted(CONSENT_REQUIRED):
             with self.subTest(command=command):
                 reason = self.hook_reason(policy, command)
                 assert reason is not None
@@ -252,7 +253,7 @@ class AttributionTests(StageFixture):
     """AC-3: the layer that refused is the layer recorded, once."""
 
     def test_a_hook_denial_is_not_recorded_again_as_claude_permission(self):
-        command = 'git grep -n "def require_security" -- scripts'
+        command = "printenv CODE_CYCLE_STAGE_ROLE"
         reason = self.hook_reason(self.policy(), command)
         artifacts = ex.ClaudeAdapter().extra_artifacts(stream(
             tool_call("t1", "Bash", {"command": command}), tool_error("t1", reason),
@@ -374,7 +375,7 @@ class CompletedStageTests(ClaudeCycle):
         body = self.fixture.tmpdir / "report.md"
         body.write_text("Closes #435\n")
         report, claude = self.cycle([
-            ("Bash", {"command": 'git grep -n "def require_security" -- scripts'}),
+            ("Bash", {"command": "printenv CODE_CYCLE_STAGE_ROLE"}),
             ("Bash", {"command": "gh pr edit 442 --repo owner/api --body-file $TMPDIR/report.md"})])
         self.assert_completed(report, claude)
         self.assertEqual(["reconciled"], [row["status"] for row in self.journal("reconciliation")])
@@ -412,7 +413,7 @@ class UnattendedHostLimitTests(ClaudeCycle):
         return [row["command"] for row in self.journal("unattended_denial")]
 
     def test_an_unreconciled_blocked_stage_asks_only_about_its_grantable_refusal(self):
-        command = 'git grep -n "def require_security" -- scripts'
+        command = "printenv CODE_CYCLE_STAGE_ROLE"
         self.cycle([("Bash", {"command": command}), self.MCP], observer=lambda: None)
         self.assertEqual([command], self.unattended())
         refused = self.journal("claude_permission")

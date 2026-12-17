@@ -76,9 +76,8 @@ class PolicyTestCase(unittest.TestCase):
     def allowed(self, command: str, policy: sp.StagePolicy, *, branch: str = "issue-142"):
         decision = sp.check(command, policy, cwd=self.directory.name, run=on_branch(branch))
         if decision.reason == "complex read arguments need operation consent":
-            # These legacy argument/role cases still exercise their concrete
-            # guards. The 2026-11-26 owner decision now requires exact consent
-            # for their quoted/expanded syntax; test_read_parity covers that gate.
+            # Keep concrete guard coverage for legacy cases using TMPDIR
+            # expansion. test_read_parity exercises the automatic boundary.
             operation = sp.operation("Bash", {"command": command}, policy, self.directory.name)
             policy = replace(policy, command_permissions=({"operation": operation, "decision": "allow"},))
             decision = sp.check(command, policy, cwd=self.directory.name, run=on_branch(branch))
@@ -259,8 +258,8 @@ class InspectionToolTests(PolicyTestCase):
                 with self.subTest(role=role, command=command):
                     decision = sp.check(command, policy, cwd=ROOT.as_posix(),
                                         run=on_branch("issue-142"))
-                    # Quoted words and NAME=value words (inherited set -k) keep consent.
-                    automatic = hook_allows and not any(char in command for char in "'\"") and not any(
+                    # NAME=value words (inherited set -k) keep consent.
+                    automatic = hook_allows and not any(
                         re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", word) for word in command.split())
                     self.assertEqual(automatic, decision.allowed, decision.reason)
                     if hook_allows and not automatic:
@@ -835,14 +834,15 @@ class VerificationTests(PolicyTestCase):
         self.assertIn("python3 -m unittest", sp.prompt_note(
             replace(policy, verify_prefixes=self.VERIFY)))
 
-    def test_dispatch_tmpdir_is_the_only_environment_value_stages_can_read(self) -> None:
+    def test_stages_can_read_only_allowlisted_environment_values(self) -> None:
         policy = self.policy("resolve", tmpdir="/tmp/code-cycle-tmp-test", rtk=True)
         for command in ("printenv TMPDIR", "rtk printenv TMPDIR",
-                        "rtk proxy printenv TMPDIR"):
+                        "rtk proxy printenv TMPDIR", "printenv HOME", "rtk printenv LANG",
+                        "printenv TMPDIR HOME LANG"):
             with self.subTest(command=command):
                 self.allowed(command, policy)
-        for command in ("printenv", "printenv HOME", "rtk printenv HOME",
-                        "printenv TMPDIR HOME"):
+        for command in ("printenv", "printenv DATABASE_URL", "rtk printenv PATH",
+                        "printenv TMPDIR DATABASE_URL"):
             with self.subTest(command=command):
                 self.denied(command, policy)
         self.denied("printenv TMPDIR", replace(policy, tmpdir=None))
@@ -1128,6 +1128,8 @@ class AllowedToolsTests(PolicyTestCase):
                     continue  # the inline program is validated by test_read_parity
                 if words[-1] == "sha256sum":
                     continue  # arguments must be runtime evidence files; covered above
+                if "which" in words:
+                    continue  # trust and pattern agreement covered in test_read_parity
                 non_completable = {"fetch", "pull", "checkout", "switch", "add", "commit", "rm",
                                    "mv", "view", "diff", "checks", "create", "list"}
                 if words[-1] in non_completable and words[0:2] != ["gh", "issue"]:

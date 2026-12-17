@@ -103,6 +103,15 @@ whose head is the fixture's branch, and running it would publish on that pull
 request. PA-53 is pinned by `OwnChangeRequestTests` in
 `tests/test_claude_stage_refusals.py`, with the GitHub lookup mocked.
 
+### #561: literal read commands in a Claude cycle
+
+Run a Claude-executor cycle outside a dispatched stage on a work item
+whose normal work includes quoted `grep` and `git grep` patterns and a
+quoted `gh pr view --jq` filter. Check the consent outcomes for those
+reads and whether the cycle finished. Add the tested commit SHA, executor
+version, commands exercised, consent outcomes and final result to the
+recorded runs below. Keep #561 AC-3 open until a successful run is recorded.
+
 ## What each side does
 
 | Side | What it runs |

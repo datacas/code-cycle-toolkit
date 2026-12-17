@@ -4,7 +4,6 @@ import fnmatch
 import subprocess
 import sys
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -39,20 +38,13 @@ class FailureAccessTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertTrue(self.check(command).allowed, self.check(command).reason)
-        # Owner AC-1 decision (#524): quoted filters keep exact operation consent,
-        # and the head/job ownership guards still run after that consent.
         for command in (
             "gh api --paginate repos/owner/api/check-runs/8/annotations --jq '.[].message'",
             "gh api --jq='.[].message' repos/owner/api/check-runs/8/annotations",
         ):
             with self.subTest(command=command):
-                self.assertFalse(self.check(command).allowed)
-                entry = {"operation": sp.operation("Bash", {"command": command}, self.policy, None),
-                         "decision": "allow"}
-                consented = replace(self.policy, command_permissions=(entry,))
-                with mock.patch.object(self, "policy", consented):
-                    self.assertTrue(self.check(command).allowed, self.check(command).reason)
-                    self.assertFalse(self.check(command, run_head="b" * 40).allowed)
+                self.assertTrue(self.check(command).allowed, self.check(command).reason)
+                self.assertFalse(self.check(command, run_head="b" * 40).allowed)
 
     def test_annotation_patterns_cover_orders_and_rtk_wrappers(self):
         policy = sp.StagePolicy("resolve", repo="owner/api", change_request_id="4", rtk=True)
