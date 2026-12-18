@@ -1531,8 +1531,7 @@ class ConsentVariantsTests(unittest.TestCase):
                       "cat /tmp/code-cycle-tmp-old123/claude-1000/report.md",
                       "ls /tmp/code-cycle-review-zz9/scripts/",
                       "python3 -c 'print(1)' /tmp/code-cycle-tmp-old123/x",
-                      # #486: each review dispatch writes its diff to a new
-                      # evidence directory, so a stored grant never matched.
+                      # An undeclared diff from another dispatch remains unique (#563).
                       "wc -l /srv/u/.config/code-cycle-toolkit/evidence/diff-oej1rqvw/accumulated.diff")
             ordinary = ("cat /outside/api/contract.json", "ls /srv/shared/data/",
                         "cat /srv/u/evidence/diffs/accumulated.diff")
@@ -1569,6 +1568,65 @@ class ConsentVariantsTests(unittest.TestCase):
                             f"python3 -c 'print(1)' {current}/report.md"):
                 with self.subTest(command=command):
                     self.assertIsNone(sp.dispatch_unique_path(sp.operation("Bash", {"command": command}, policy, root)))
+            evidence = unique[-1].split()[-1]
+            policy = replace(policy, repo="owner/repo", evidence_paths=(evidence,))
+            self.assertIsNone(sp.dispatch_unique_path(sp.operation("Bash", {"command": f"sort {evidence}"}, policy, root)))
+
+    @posix_shell
+    def test_issue_563_declared_evidence_grants_survive_a_new_dispatch(self):
+        first = "/srv/u/.config/code-cycle-toolkit/evidence/diff-first/accumulated.diff"
+        second = first.replace("diff-first", "diff-second")
+        with tempfile.TemporaryDirectory() as root:
+            for role in ("review", "rereview"):
+                for answer in ("cycle", "persistent", "forever"):
+                    with self.subTest(role=role, answer=answer):
+                        store = grants.ConsentStore(Path(root) / f"{role}-{answer}.json")
+                        broker = grants.ConsentBroker("owner/repo", store=store, platform="linux", cycle_id="563")
+                        policy = sp.StagePolicy(role, repo="owner/repo", evidence_paths=(first,))
+                        command = f"sort {first}"
+                        request = cp.refused_operation([command], policy, broker, "claude", root)
+                        self.assertIsNotNone(request)
+                        grant = broker.operations[request["resource"]]
+                        asked = grants.question(grant, grant.scopes[0], role=role, blocker=request)
+                        self.assertEqual(grants.COMMAND_OPTIONS, asked["options"])
+                        self.assertEqual(answer, broker.apply_answer(grant, grant.scopes[0], answer))
+                        later = grants.ConsentBroker("owner/repo", store=store, platform="linux", cycle_id="563")
+                        current = replace(policy, evidence_paths=(second,),
+                                          command_permissions=later.command_entries("claude", role))
+                        self.assertTrue(sp.check(f"sort {second}", current, cwd=root).allowed)
+                        for rejected in (f"sort {first}", f"sort -r {second}",
+                                         f"sort {second.replace('accumulated.diff', 'other.diff')}"):
+                            self.assertFalse(sp.check(rejected, current, cwd=root).allowed)
+                        self.assertFalse(sp.check(f"sort {second}", replace(current, evidence_paths=()), cwd=root).allowed)
+                        sibling = second.replace("accumulated.diff", "issue.md")
+                        self.assertFalse(sp.check(f"sort {sibling}", replace(current, evidence_paths=(sibling,)), cwd=root).allowed)
+                        other_role = "rereview" if role == "review" else "review"
+                        self.assertFalse(sp.check(f"sort {second}", replace(current, role=other_role), cwd=root).allowed)
+                        self.assertFalse(later.command_entries("claude", other_role))
+                        other = grants.ConsentBroker("other/repo", store=store, platform="linux", cycle_id="563")
+                        self.assertFalse(other.command_entries("claude", role))
+                        self.assertFalse(sp.check(f"sort {second}", replace(current, repo="other/repo"), cwd=root).allowed)
+
+    @posix_shell
+    def test_issue_563_compound_evidence_identity_keeps_the_other_arguments(self):
+        first = "/srv/u/evidence/diff-first/accumulated.diff"
+        second = first.replace("diff-first", "diff-second")
+        policy = sp.StagePolicy("review", repo="owner/repo", evidence_paths=(first,))
+        operation = sp.operation("Bash", {"command": f"sort {first} | head"}, policy)
+        later = replace(policy, evidence_paths=(second,))
+        self.assertIsNone(sp.dispatch_unique_path(operation))
+        self.assertTrue(sp.same_operation(operation, sp.operation("Bash", {"command": f"sort {second} | head"}, later)))
+        self.assertFalse(sp.same_operation(operation, sp.operation("Bash", {"command": f"sort {second} | tail"}, later)))
+        # A filter that happens to look like the evidence path is still data.
+        grep = sp.operation("Bash", {"command": f"grep {first} {first}"}, policy)
+        self.assertNotIn("evidence_repo", grep)
+        self.assertFalse(sp.same_operation(grep, sp.operation("Bash", {"command": f"grep {second} {second}"}, later)))
+        # Explicit declarations can also name a file below the diff directory.
+        nested_first = first.replace("accumulated.diff", "nested/accumulated.diff")
+        nested_second = second.replace("accumulated.diff", "nested/accumulated.diff")
+        self.assertTrue(sp.same_operation(
+            sp.operation("Bash", {"command": f"sort {nested_first}"}, replace(policy, evidence_paths=(nested_first,))),
+            sp.operation("Bash", {"command": f"sort {nested_second}"}, replace(later, evidence_paths=(nested_second,)))))
 
     @posix_shell
     def test_ac13_ac14_edges_tilde_mounts_markers_grant_answers_and_root_symlinks(self):

@@ -77,13 +77,14 @@ class ReadParityTests(unittest.TestCase):
     def test_issue_561_compound_reads_and_expansions(self):
         policy = sp.StagePolicy(role="review", repo="owner/repo", tmpdir="/tmp/dispatch")
         for source in ("git status -sb; git log --oneline -3; git diff --stat; printenv TMPDIR",
+                       "git status && head AGENTS.md",
                        "printenv TMPDIR; git status -sb | head -5",
                        """git status | grep -E 'foo|bar;baz'"""):
             with self.subTest(source=source):
                 self.assertTrue(sp.check(source, policy, cwd=str(ROOT)).allowed)
         for source in ('grep -n "$(printf word)" AGENTS.md', 'grep -n "$VAR" AGENTS.md',
                        'grep -n "`printf word`" AGENTS.md', "grep -n word *.md",
-                       'cat "$TMPDIR/output" | head', "git status && head AGENTS.md",
+                       'cat "$TMPDIR/output" | head', "git status || head AGENTS.md",
                        "git status; grep word *.md", "git status |& head",
                        "git status; grep word /outside/file",
                        "gh pr view https://github.com/other/repo/pull/555 --json comments",

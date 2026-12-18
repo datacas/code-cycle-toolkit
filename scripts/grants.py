@@ -108,7 +108,8 @@ class SensitiveGrant:
 
 
 COMMAND_OPTIONS = ["this cycle", "this repository", "forever", "deny"]
-#: Roles that review untrusted changes: a global grant never reaches them.
+#: Roles that review untrusted changes: only repository-bound evidence grants
+#: may use the forever scope there.
 NO_GLOBAL_ROLES = frozenset({"review", "rereview"})
 
 
@@ -124,7 +125,13 @@ def credential_role_allowed(operation: dict[str, Any] | None, role: str) -> bool
             and sensitive.get("cycle_only") is True)
 
 
-def command_options(role: str, *, unique_path: str | None = None) -> list[str]:
+def evidence_scope_allowed(operation: dict[str, Any] | None, repo: str, role: str) -> bool:
+    op = operation or {}
+    return not op.get("evidence_repo") or (op["evidence_repo"] == repo and op.get("role") == role)
+
+
+def command_options(role: str, *, unique_path: str | None = None,
+                    evidence_repo: str | None = None) -> list[str]:
     """The scopes offered for an exact operation.
 
     An operation naming a path unique to one dispatch or session can never
@@ -134,7 +141,7 @@ def command_options(role: str, *, unique_path: str | None = None) -> list[str]:
     if unique_path:
         return ["this cycle", "deny"]
     return [option for option in COMMAND_OPTIONS
-            if option != "forever" or role not in NO_GLOBAL_ROLES]
+            if option != "forever" or role not in NO_GLOBAL_ROLES or evidence_repo]
 
 
 def unique_path(op: dict[str, Any] | None) -> str | None:
@@ -319,7 +326,7 @@ def make_grant(op: dict[str, Any], executor: str, platform: str) -> SensitiveGra
 #: The placeholder shapes a stored Bash word may take (#398).
 _WORD_SHAPES = ({"tmpdir"}, {"checkout"}, {"env", "tmpdir"}, {"env", "checkout"},
                 {"option", "tmpdir"}, {"option", "checkout"}, {"tool_results"},
-                {"env", "tool_results"}, {"option", "tool_results"})
+                {"env", "tool_results"}, {"option", "tool_results"}, {"evidence"})
 
 
 def _valid_word(word: Any) -> bool:
@@ -359,7 +366,8 @@ def from_entry(entry: dict[str, Any]) -> SensitiveGrant | None:
     if (not isinstance(op, dict) or op.get("version") != 1
             or not isinstance(op.get("role"), str) or not isinstance(op.get("pattern"), dict)
             or op.get("tool") not in {"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
-            or not set(op) <= {"version", "role", "tool", "pattern", "compose", "check", "guard_consent", "sensitive"}
+            or not set(op) <= {"version", "role", "tool", "pattern", "compose", "check", "guard_consent", "sensitive", "evidence_repo"}
+            or ("evidence_repo" in op and (not isinstance(op["evidence_repo"], str) or not op["evidence_repo"]))
             or ("sensitive" in op and not isinstance(op["sensitive"], dict))
             or ("guard_consent" in op and op["guard_consent"] is not True)
             or ("check" in op and not isinstance(op["check"], str))
@@ -414,6 +422,8 @@ def refusal_question(grant: SensitiveGrant, scope: GrantScope, role: str,
     scope_note = (f" Offered for this cycle or as a pattern grant only: {unique[-60:]} is unique "
                   "to one dispatch or session, so a repository or forever grant could never "
                   "match again." if unique else "")
+    if op.get("evidence_repo"):
+        scope_note += " The declared evidence file matches later dispatches of this repository and role."
     from stage_permissions import TOOL_RESULTS_OPERAND, normalized_command
     try:
         saved = TOOL_RESULTS_OPERAND in normalized_command(op) if op.get("tool") == "Bash" else False
@@ -459,6 +469,7 @@ def refusal_question(grant: SensitiveGrant, scope: GrantScope, role: str,
     return {"id": question_id,
             "prompt": (f"{role}: {warned}{compound}{command[:140]}.{scope_note}{detail[:120]} " +
                        ("Exact only; earlier grants do not reach review. " if op.get("guard_consent") else
+                        "The answer is bound to this repository and role. " if op.get("evidence_repo") else
                         "The answer holds in every stage role. ") +
                        "Pattern grants never bypass Git, credential or redirect guards. "
                        "Interpreter internals require external isolation. "
@@ -467,7 +478,8 @@ def refusal_question(grant: SensitiveGrant, scope: GrantScope, role: str,
                        "Pro: finish this operation. Con: extra access persists for the selected scope. "
                        "Protected commands receive no pattern authorization.")[:600],
             "options": (["this cycle", "deny"] if compose_timeout(op) or op.get("sensitive", {}).get("cycle_only") else
-                        command_options(str((grant.operation or {}).get("role", role)), unique_path=unique)),
+                        command_options(str((grant.operation or {}).get("role", role)), unique_path=unique,
+                                        evidence_repo=op.get("evidence_repo"))),
             "recommended": None,
             "blocks": [f"grant:{grant.id}"]}
 
@@ -754,8 +766,11 @@ class ConsentStore:
         entries = (payload["repos"].get(repo_id) or {}).get(grant.id, {})
         entry = entries.get(grant.fingerprint(scope)) if isinstance(entries, dict) else None
         operation = getattr(grant, "operation", None)
+        evidence_repo = (operation or {}).get("evidence_repo")
+        if evidence_repo and repo_id not in {evidence_repo, "*"} and not repo_id.startswith("cycle:"):
+            return None
         if (entry is None and operation and allow_global and not repo_id.startswith("cycle:")
-                and operation.get("role") not in NO_GLOBAL_ROLES):
+                and (operation.get("role") not in NO_GLOBAL_ROLES or evidence_repo)):
             entry = (payload["repos"].get("*") or {}).get(grant.id, {}).get(grant.fingerprint(scope))
         if (not isinstance(entry, dict)
                 or entry.get("fingerprint") != grant.fingerprint(scope)
@@ -796,6 +811,9 @@ class ConsentStore:
                     continue
                 grant = GRANTS.get(grant_id) or from_entry(entry)
                 if grant is None or grant.id != grant_id:
+                    continue
+                evidence_repo = (grant.operation or {}).get("evidence_repo")
+                if evidence_repo and repo_id not in {evidence_repo, "*"} and not repo_id.startswith("cycle:"):
                     continue
                 scope = grant.scope_for(str(entry.get("executor")), str(entry.get("platform")))
                 if (scope is None or fingerprint != grant.fingerprint(scope)
@@ -857,7 +875,7 @@ class ConsentStore:
         revocation audit trail.
         """
         revoked_at = revoked_at or datetime.now(timezone.utc).isoformat()
-        role_bound = operation.get("sensitive", {}).get("role_bound")
+        role_bound = operation.get("sensitive", {}).get("role_bound") or operation.get("evidence_repo")
         same = operation if role_bound else {**operation, "role": None}
         for other_id, others in list((payload["repos"].get(repo_id) or {}).items()):
             if other_id == grant.id or not isinstance(others, dict):
@@ -1114,7 +1132,9 @@ class ConsentBroker:
                 continue
             if op.get("sensitive", {}).get("role_bound") and op.get("role") != role:
                 continue
-            answer, source = self._resolve(grant, scope, allow_global=allow_global)
+            if not evidence_scope_allowed(op, self.repo_id, role):
+                continue
+            answer, source = self._resolve(grant, scope, allow_global=allow_global or bool(op.get("evidence_repo")))
             if compose_timeout(op) and answer != DENY and source not in {"cycle", "--grant"}:
                 continue
             if answer is None:
@@ -1140,6 +1160,8 @@ class ConsentBroker:
                 if grant is not None:
                     self.operations[grant_id] = grant
             if grant is not None and not credential_role_allowed(grant.operation, role):
+                continue
+            if grant is not None and not evidence_scope_allowed(grant.operation, self.repo_id, role):
                 continue
             if grant is not None and grant.sandbox and not self._sandbox_role(grant, role):
                 continue
@@ -1379,6 +1401,8 @@ class ConsentBroker:
         for grant in self.registry.values():
             if not credential_role_allowed(grant.operation, role):
                 continue
+            if not evidence_scope_allowed(grant.operation, self.repo_id, role):
+                continue
             if grant.sandbox is not None:
                 if not self._sandbox_role(grant, role):
                     continue
@@ -1417,6 +1441,9 @@ class ConsentBroker:
 
     def _resolve(self, grant: SensitiveGrant, scope: GrantScope, *,
                  allow_global: bool = True) -> tuple[str | None, str | None]:
+        evidence_repo = (grant.operation or {}).get("evidence_repo")
+        if evidence_repo and evidence_repo != self.repo_id:
+            return None, None
         if (grant.operation or {}).get("kind") == "reduced_guarantee_consent":
             operation = grant.operation or {}
             allow_global = (allow_global
@@ -1514,7 +1541,8 @@ class ConsentBroker:
                               "unique to one dispatch or session and could never match again")
             answer = ALLOW_CYCLE
         if answer == ALLOW_GLOBAL:
-            if grant.operation and grant.operation.get("role") in NO_GLOBAL_ROLES:
+            if (grant.operation and grant.operation.get("role") in NO_GLOBAL_ROLES
+                    and grant.operation.get("evidence_repo") != self.repo_id):
                 raise GrantError(
                     f"{grant.id}: a global grant never covers {grant.operation['role']}; "
                     "answer this cycle or this repository")

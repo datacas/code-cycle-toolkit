@@ -145,7 +145,7 @@ confined clone is never routed to Orca.
 
 A table read skips consent when the hook can parse the literal argv Bash
 will execute. Quoted and escaped patterns, paths, and `gh --jq` filters
-use the same argument guards as unquoted words. Pipes and semicolons may
+use the same argument guards as unquoted words. Pipes, semicolons and `&&` may
 join table reads when each segment passes those guards. Expansions,
 redirections, inline Python and Git directory selection outside the
 workspace retain operation consent.
@@ -171,7 +171,7 @@ may precede these reads within the workspace; credential
 paths remain guarded. Options such as `--stat` and simple pathspecs keep their
 normal meaning. Read pipelines such as `git show HEAD:AGENTS.md | grep parity`
 need no consent. Every pipeline segment must
-be a recognized read, with no substitution, control flow, or redirection.
+be a recognized read, with no substitution, other control flow, or redirection.
 Compound boundaries must agree with the quote-aware shell parser. A quoted or
 escaped `|` stays an argument to its original program; it cannot hide that
 program's options under a different command's guards (REV-002).
@@ -859,12 +859,23 @@ host artefacts runs without toolkit consent: its tool-result files under the
 current Claude session's `tool-results` directory, and its background task
 output under the dispatch's `$TMPDIR`. "Own" comes from the runtime and the
 host's hook event, never from the agent's claim; symlinks are resolved and
-another session's directory is never this one. Quoted, expanded, glob,
-interpreter and other complex forms keep their #524 consent.
+another session's directory is never this one. Expanded, glob, interpreter
+and other non-literal forms keep their #524 consent.
 
-A path that only one dispatch can produce, such as a review clone, a
-dispatch's `$TMPDIR`, its diff evidence directory
-(`…/evidence/diff-<random>/accumulated.diff`) or a session's tool-results
+The runtime also declares exact evidence files for each dispatch (#563),
+including `…/evidence/diff-<random>/accumulated.diff` and the issue snapshot
+when supplied. Literal reads of these files use the ordinary table and its
+credential, expansion and redirection guards, including quoted `grep`
+patterns and semicolon or `&&` sequences of allowed reads. The declaration
+does not authorize listing the directory or reading an undeclared sibling.
+When a declared diff file needs exact operation consent, its random directory
+component becomes a stable placeholder. The command, logical file, repository
+and actual stage role remain bound to the grant. Cycle, repository and forever
+answers can therefore match a later dispatch, including on resume. A forever
+answer for declared evidence is still bound to that repository and role.
+
+A path that only one dispatch can produce, such as a review clone, another
+dispatch's `$TMPDIR`, an undeclared diff evidence path or a session's tool-results
 directory, is never offered as a repository or forever grant: such a grant
 could never match again. The question offers this cycle or a pattern grant.
 A Claude host-layer refusal of such a read, which the toolkit does not decide,
@@ -1017,8 +1028,9 @@ selected scope. **This cycle** is keyed by cycle ID and can be reloaded for that
 ID; **this repository** persists across issues and resumed runs; **forever**
 persists globally for writing and issue-review roles. An allow or a deny applies
 in every stage role, whichever role was asked: the decision is the operation or
-pattern, and the question says so. The one boundary kept is that a global grant
-never reaches `review` or `rereview`. When decisions of different roles disagree
+pattern, and the question says so. A declared evidence file consent binds its
+repository and actual role (#563), including with the forever scope. Other
+global grants never reach `review` or `rereview`. When decisions of different roles disagree
 about one operation, the narrower source wins (this run, then this cycle, then
 the repository) as it does for a single grant, so a cycle approval is honoured
 while the repository denial stays for later cycles; at equal precedence a denial
@@ -1039,7 +1051,7 @@ selected executor and role, is reported with an actionable reason before the
 dispatch. A denial recorded by Claude's
 permission layer enters the same consent flow as a hook refusal; without an
 answer, the stage stops as `permission_required` with the exact operation.
-A global grant never covers `review` or `rereview`, because those stages judge
+A global grant outside the declared-evidence exception never covers `review` or `rereview`, because those stages judge
 untrusted changes in any repository: their questions offer only **this cycle /
 this repository / deny**, a `forever` answer for them is refused, and a stored
 global entry for those roles is ignored. A writing-stage grant never authorizes
@@ -1231,9 +1243,10 @@ when remote identity, exact ref and old/new SHAs all match an allow. Unmatched
 observed moves retain the existing breach/external-change classification. Its
 coverage is the cycle branch, base branch and protected branches; tags and
 other refs are out of scope. Merging and closing remain role contracts.
-PA-30 is a role contract with PA-14: a forever grant never reaches review or
-rereview, which analyse untrusted change-request code. Cycle and repository
-consents retain #500 behaviour except the credential-read rule above.
+PA-30 is a role contract with PA-14: a forever grant reaches review or
+rereview only when it binds the repository and role of a declared evidence
+file (#563). Cycle and repository consents retain #500 behaviour subject to
+the evidence-file and credential-read rules above.
 
 The hook inspects directly expressed operations, including known Git global
 options. Interpreter internals cannot be inspected: their restrictions depend
