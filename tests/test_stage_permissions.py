@@ -143,6 +143,7 @@ class ParserTests(PolicyTestCase):
 
 
 class ReadOnlyShellTests(PolicyTestCase):
+    @unittest.skipIf(os.name == "nt", "reported Bash commands use POSIX paths")
     def test_issue_563_reported_reads_and_exact_evidence_boundary(self) -> None:
         root = Path(self.directory.name)
         checkout = root / "checkout"

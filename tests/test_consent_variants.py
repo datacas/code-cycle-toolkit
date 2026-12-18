@@ -1607,6 +1607,7 @@ class ConsentVariantsTests(unittest.TestCase):
                         self.assertFalse(other.command_entries("claude", role))
                         self.assertFalse(sp.check(f"sort {second}", replace(current, repo="other/repo"), cwd=root).allowed)
 
+    @posix_shell
     def test_issue_563_compound_evidence_identity_keeps_the_other_arguments(self):
         first = "/srv/u/evidence/diff-first/accumulated.diff"
         second = first.replace("diff-first", "diff-second")
@@ -1616,6 +1617,16 @@ class ConsentVariantsTests(unittest.TestCase):
         self.assertIsNone(sp.dispatch_unique_path(operation))
         self.assertTrue(sp.same_operation(operation, sp.operation("Bash", {"command": f"sort {second} | head"}, later)))
         self.assertFalse(sp.same_operation(operation, sp.operation("Bash", {"command": f"sort {second} | tail"}, later)))
+        # A filter that happens to look like the evidence path is still data.
+        grep = sp.operation("Bash", {"command": f"grep {first} {first}"}, policy)
+        self.assertNotIn("evidence_repo", grep)
+        self.assertFalse(sp.same_operation(grep, sp.operation("Bash", {"command": f"grep {second} {second}"}, later)))
+        # Explicit declarations can also name a file below the diff directory.
+        nested_first = first.replace("accumulated.diff", "nested/accumulated.diff")
+        nested_second = second.replace("accumulated.diff", "nested/accumulated.diff")
+        self.assertTrue(sp.same_operation(
+            sp.operation("Bash", {"command": f"sort {nested_first}"}, replace(policy, evidence_paths=(nested_first,))),
+            sp.operation("Bash", {"command": f"sort {nested_second}"}, replace(later, evidence_paths=(nested_second,)))))
 
     @posix_shell
     def test_ac13_ac14_edges_tilde_mounts_markers_grant_answers_and_root_symlinks(self):

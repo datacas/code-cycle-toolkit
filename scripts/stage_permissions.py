@@ -4828,10 +4828,28 @@ def _evidence_operand(word: str, policy: Any, cwd: str | None) -> str | None:
     if literal != path.resolve() or str(literal) not in declared:
         return None
     parts = list(literal.parts)
-    if len(parts) < 3 or parts[-3] != "evidence" or not re.fullmatch(r"diff-[A-Za-z0-9_]+", parts[-2]):
+    for index in range(len(parts) - 2, 0, -1):
+        if parts[index - 1] == "evidence" and re.fullmatch(r"diff-[A-Za-z0-9_]+", parts[index]):
+            parts[index] = "<DIFF>"
+            return str(Path(*parts))
+    return None
+
+
+def _evidence_argument(words: list[str], index: int, policy: Any, cwd: str | None) -> str | None:
+    if not index or words[index - 1] in {"-c", "-e", "--eval", "--execute"}:
         return None
-    parts[-2] = "<DIFF>"
-    return str(Path(*parts))
+    word = words[index]
+    evidence = _evidence_operand(word, policy, cwd)
+    if evidence and words[0] in READ_SHELL:
+        # A filter or script may look like an absolute evidence path. Change
+        # only file operands; if the same string occurs as data as well, keep
+        # the exact argv rather than guessing which occurrence it is.
+        try:
+            if read_operands(words).count(word) != words.count(word):
+                return None
+        except PolicyError:
+            return None
+    return evidence
 
 
 def _evidence_shell_identity(parsed: ParsedCommand, policy: Any, cwd: str | None) -> str | None:
@@ -4845,10 +4863,10 @@ def _evidence_shell_identity(parsed: ParsedCommand, policy: Any, cwd: str | None
         return None
     operands: list[str] = []
     for segment in parsed.segments:
-        for index, word in enumerate(segment.words):
-            if index and os.path.isabs(word) and segment.words[index - 1] not in {"-c", "-e", "--eval", "--execute"}:
-                if _evidence_operand(word, policy, cwd):
-                    operands.append(word)
+        _, words = command_parts(segment.words)
+        for index, word in enumerate(words):
+            if os.path.isabs(word) and _evidence_argument(words, index, policy, cwd):
+                operands.append(word)
     for word in set(operands):
         replacement = _evidence_operand(word, policy, cwd)
         assert replacement is not None
@@ -5200,7 +5218,7 @@ def operation(tool: str, tool_input: dict[str, Any], policy: Any, cwd: str | Non
                             or "/" in word and _program(command_words[0]) != "gh"
                             or exists)
             inline_code = index > 0 and command_words[index - 1] in {"-c", "-e", "--eval", "--execute"}
-            evidence = _evidence_operand(word, policy, cwd) if index and path_operand and not inline_code else None
+            evidence = _evidence_argument(command_words, index, policy, cwd) if path_operand else None
             if evidence:
                 normalized.append({"evidence": evidence})
             elif index and path_operand and not word.startswith("-") and not inline_code and _tmp_operand(candidate, policy.tmpdir):
