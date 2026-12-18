@@ -431,6 +431,11 @@ work is accounted for. A permission stop, interruption or quota stop produces
 no completed review comment. An uncertain upload is reconciled by reading the
 PR before retrying.
 
+The runtime owns the record only when [`review.trusted_authors`](#trusted-authors)
+names at least one login, because it could not trust its own comment
+otherwise. Without one, the reviewer publishes its comment as before and no
+identity is assigned by the runtime.
+
 A version-1 `code-cycle-review` metadata block binds the published snapshot
 to its attempt and reviewed head, names the superseded attempt, and records
 the internal identity and path of each canonical finding ID. The runtime

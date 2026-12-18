@@ -221,7 +221,7 @@ class StageDispatch:
         evidence = ""
         stage_kwargs = self.dispatch_kwargs
         if (role in {"review", "rereview"} and publishes and not self.local_only
-                and change_request_id and hasattr(self.remote, "publish_review")):
+                and self.reconciles_reviews(change_request_id)):
             stage_kwargs = {**stage_kwargs, "runtime_review_publication": True}
         if self.orca_context is not None:
             stage_kwargs = {**stage_kwargs, "context": self.api.replace(
@@ -867,6 +867,16 @@ class StageDispatch:
             head = "published head unknown"
         return f"{role} report rejected: {self.api.readable(rejected, 300)}; {head}"
 
+    def reconciles_reviews(self: Any, change_request_id: str | None) -> bool:
+        """Whether the runtime owns this change request's review record.
+
+        It needs a remote it can publish through and a trusted author: without
+        one it could not trust its own comment afterwards, so the reviewer
+        keeps publishing as before and no configuration starts to block.
+        """
+        return bool(change_request_id and self.trusted_authors
+                    and hasattr(self.remote, "publish_review"))
+
     def advance(self: Any, role: str, instruction: str = "", *,
                 change_request_id: str | None = None,
                 resolve_target=None, resolve_escalated: bool = False,
@@ -980,13 +990,13 @@ class StageDispatch:
             return self.api.Reported(), self.stop(str(error), "BLOCKED")
         instruction += self.plan_context()
         runtime_review = (role in {"review", "rereview"} and recover
-                          and not self.local_only and bool(change_request_id)
-                          and hasattr(self.remote, "publish_review"))
+                          and not self.local_only
+                          and self.reconciles_reviews(change_request_id))
         prior_review = None
         prior_comments = None
         review_plan = dict(self.plan_receipt or {})
         if (role in {"review", "resolve", "rereview"} and change_request_id
-                and hasattr(self.remote, "publish_review")):
+                and self.reconciles_reviews(change_request_id)):
             try:
                 prior_comments = self.remote.comments(self.repo_id, change_request_id)
                 prior_review = recover_comment_history(

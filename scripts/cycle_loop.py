@@ -232,7 +232,7 @@ class StageLoop:
             if stopped is not None:
                 return stopped
         elif (self.start_from == "review" and self.code_host == "github" and not self.local_only
-              and hasattr(self.remote, "publish_review")):
+              and self.trusted_authors and hasattr(self.remote, "publish_review")):
             clean, stopped = self.reusable_review()
             if stopped is not None:
                 return stopped
