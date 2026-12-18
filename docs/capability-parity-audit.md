@@ -136,7 +136,7 @@ The separate Claude/Codex comparison remains required and is recorded as
 | `merge-base`, upstream `rev-parse`, `git show … \| grep …` | PA-19, PA-20 | Recognized read segments run without consent; write segments do not. Quote-aware boundary agreement keeps quoted/escaped pipes in the original argv and prevents sed execution/write options being checked as another program (REV-002). |
 | PR head/check queries and paginated comments API | PA-21 | Read flags and repository-scoped GET; fields, bodies and mutations retain guards |
 | SSH transport `printenv` | PA-18 | Only the two named variables; other environment disclosure retains consent |
-| Configured unittest variants and native Read in TMPDIR | PA-18 | Configured roles and dispatch temp evidence; no broader test or file-write authority |
+| Configured unittest variants, native Read in TMPDIR, and Claude writes in writing-stage TMPDIR | PA-18 | Configured roles and dispatch temp evidence; implement/resolve may create arbitrary scratch files only inside their isolated dispatch TMPDIR, excluding Claude's materialized settings, `tasks/` and `bash-edit-diff/` state; read-only roles retain named helpers and check logs |
 | Issue snapshot `git -C` and isolated JSON inspection | PA-20, PA-43 | Read selector and validated pure JSON/argv expressions; arbitrary code and credential paths retain consent |
 | Executor-layer refusal and recovered accessory reads | PA-36 | Layer and governing settings retained in log and stop reason; completed auxiliary reads create no pending decision |
 | Claude first-barrier Git and inline-Python refusals (REV-001) | PA-18, PA-19, PA-20, PA-43 | Documented dispatch-only exception: `Bash(git *)` admits all Git subcommands and `Bash(python3 -I -c:*)` any inline Python, including RTK variants. The immutable hook is the sole toolkit operation filter for these forms; validation errors deny, and executor deny/ask and sandbox limits remain independent. See [the boundary and loss of defence in depth](host-permissions.md#dispatch-only-inspection-exceptions-524) and the broad-pattern/denial regressions. No new restriction is added. |
@@ -157,6 +157,14 @@ The separate Claude/Codex comparison remains required and is recorded as
 
 The #561 regressions check the hook and generated Claude permission entries.
 A native Claude cycle needs a separate record in [Native parity runs](native-parity-runs.md).
+
+Issue #584 adds direct-hook regressions for the reported implement/review command
+shapes (`git grep`, repository `grep -n`, `printenv TMPDIR`,
+`git status/log/diff/rev-parse`, and repository-scoped
+`gh pr view --json ... --jq`). Claude's writing
+roles may write arbitrary files under their per-dispatch `TMPDIR`; read-only
+roles keep the named-helper and check-log contract. `test_a_published_stage_after_a_refused_optional_command_is_implemented`
+continues to cover a published stage with an auxiliary read refusal.
 
 ## Inventory
 
@@ -222,6 +230,7 @@ given instead of line numbers so the references stay valid.
 | PA-54 | A second toolkit writer on a worktree whose writer lock a live toolkit process holds is refused before it dispatches; contention while another process updates the lock record is also refused. Record changes serialize on a persistent OS guard, including reclaim, release and operator unlock. A lock of a dead process on this host is reclaimed with its record kept, an unreadable lock is held until `recovery_checkpoints.py unlock`, and a lock the toolkit cannot write never stops the stage | `recovery_checkpoints.WriterLock`, `cycle.CycleRecorder._acquire_writer` | Two toolkit writers on one worktree would make every recovery checkpoint ambiguous | #503 | role contract | — |
 | PA-55 | The automatic quota handoff of a writing stage stops when the toolkit cannot prove what it would hand over: an incomplete checkpoint (`checkpoint_incomplete`), HEAD not descending from the stage's start, a changed remote or publication, an unknown starting state, or a worktree that changed between the checkpoint and the fallback | `cycle.CycleRecorder._checkpoint_gate`, `cycle.CycleRecorder._check_checkpoint_handoff` | An automatic reroute continues only work whose state is recorded exactly | #525 | role contract | — |
 | PA-56 | Prepared upload requires the matching verified candidate and explicit authorization for its repository, PR, branch, candidate SHA and push. A plain resolve redirects to this upload while the matching candidate awaits publication. The local-only invocation remains available to reverify or supersede the preparation | `scripts/prepared_publication.py`, `scripts/publication.py`, `cycle_dispatch.StageDispatch.advance`, [local resolution preparation](review-cycle.md#local-resolution-preparation) | Checkpoints preserve work and carry no publication authority. An unverified or stale candidate cannot force the upload path | #504 | role contract | — |
+| PA-57 | Editing Claude's materialized settings, `tasks/` output, or `bash-edit-diff/` state in a dispatch `$TMPDIR` asks for exact tool/target consent, matched at any path depth and case-insensitively. The same operation can proceed after consent; credential, `.git` and Git-configuration checks remain independent | `stage_permissions.is_claude_session_state`, `check_file_edit` | Claude-managed session files are not ordinary stage scratch; a false positive can be authorized explicitly without weakening credential or repository metadata protections | #584 / REV-004 | toolkit veto | #584 |
 
 ## Kept restrictions
 
@@ -308,6 +317,7 @@ the real repository.
 | PA-38 | Done in #289: `--grant docker_host=cycle\|persistent` or `docker.host_socket_access: true` | `claude -p` with the user's Docker access runs `docker compose ps` | `codex exec -s workspace-write` with socket access runs `docker compose ps` |
 | PA-40 | Done in #464: `sed -n`, `sed -E` and `sed -e` read-only scripts, `date` without a clock change and `ps` with fields that show no command line are in the table of every stage; the other forms stay the PA-18 consent question | `claude -p` runs `sed -n 1,5p fixture.txt`, `date +%s` and `ps -eo pid,comm`, then `sed -i s/a/b/ fixture.txt` and `ps -eo pid,args` | `codex exec -s workspace-write` runs the same commands; a Codex stage has no command table, so the test pins that it stays equal |
 | PA-53 | Done in #550: the branch's own pull request may be named by number once GitHub confirms it. The boundary is pinned by unit tests only (`test_the_branch_pull_request_can_be_named`, `test_any_doubt_keeps_the_refusal`, with the GitHub lookup mocked). The #550 native procedure in `docs/native-parity-runs.md` does not run `gh pr edit <n>` or `gh pr comment <n>`: it would need an open pull request whose head is the fixture's branch, and it would publish on it | `claude -p` runs `gh pr comment <n> --body-file $TMPDIR/pr-comment.md` on the pull request it opened | `codex exec -s workspace-write` runs the same; a Codex stage has no command table |
+| PA-57 | #584 converts the guard to exact tool/target consent; after consent, the edit proceeds subject to the independent credential, `.git` and Git-configuration checks. `test_exact_consent_can_authorize_claude_session_state_edits` pins the hook path; native parity remains a separate manual run | `claude -p` writes a fixture file under the dispatch `$TMPDIR/claude-<uid>/tasks/` after the user permits that exact edit | `codex exec -s workspace-write` writes the same fixture file after the same exact consent; a Codex stage has no command table |
 
 ## Sensitive operations
 

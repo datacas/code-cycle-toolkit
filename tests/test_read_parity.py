@@ -92,6 +92,28 @@ class ReadParityTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertFalse(sp.check(source, policy, cwd=str(ROOT)).allowed)
 
+    def test_issue_584_incident_read_commands_run_in_implement_and_review(self):
+        commands = (
+            'git grep -n "self.timeout" scripts',
+            'git grep -n -i "10 minutes"',
+            'grep -n "runtime_policy" scripts/executors.py',
+            "printenv TMPDIR",
+            "git status --short",
+            "git log --oneline -3",
+            "git diff --stat",
+            "git rev-parse HEAD",
+            'gh pr view 580 --repo owner/repo --json headRefOid,statusCheckRollup --jq '
+            '"{head: .headRefOid, checks: .statusCheckRollup}"',
+        )
+        combined = ("git status --short; git log --oneline -3; git diff --stat; "
+                    "printenv TMPDIR")
+        for role in ("implement", "review"):
+            policy = sp.StagePolicy(role=role, repo="owner/repo", change_request_id="580",
+                                    tmpdir="/tmp/dispatch")
+            for command in (*commands, combined):
+                with self.subTest(role=role, command=command):
+                    self.assertTrue(sp.check(command, policy, cwd=str(ROOT)).allowed)
+
     @unittest.skipUnless(os.name == "posix" and Path("/usr/bin/git").is_file(), "needs system Git")
     def test_issue_561_executable_probes_keep_untrusted_locations_on_consent(self):
         policy = sp.StagePolicy(role="review")

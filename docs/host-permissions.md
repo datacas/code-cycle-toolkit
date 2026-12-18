@@ -759,6 +759,12 @@ fail closed. This coverage is not a native Claude/Codex parity claim.
   `claude-<uid>` subdirectory, which the executor may provide. The hook checks
   both names and resolved paths, and refuses a helper that resolves outside
   that subdirectory or the dispatch's `$TMPDIR`.
+  Writing stages (`implement` and `resolve`) may create arbitrary scratch
+  files under their isolated dispatch `$TMPDIR`. Editing Claude's materialized
+  settings files or its `tasks/` and `bash-edit-diff/` state anywhere below that
+  directory asks for exact tool/target consent. The hook matches those state
+  paths at any depth and without case sensitivity. Credentials, `.git` paths
+  and Git configuration keep their independent protections.
 - The `review`, `rereview` and `resolve` command tables allow the installed
   `validate-triage-comment.py` only for `pr-comment.md` directly in the
   dispatch's `$TMPDIR` or its `claude-<uid>` child. The hook checks the script,

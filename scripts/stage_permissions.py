@@ -1205,6 +1205,23 @@ def is_tmpdir_helper(path: str, tmpdir: str | None) -> bool:
             and helper_in_tmpdir(resolved.name, resolved.parent))
 
 
+def is_claude_session_state(path: str, tmpdir: str | None) -> bool:
+    """Whether path targets Claude-managed state inside the dispatch TMPDIR."""
+    if not inside_tmpdir(path, tmpdir):
+        return False
+    assert tmpdir is not None
+    root = Path(tmpdir).resolve(strict=True)
+    resolved = Path(path).resolve(strict=False)
+    try:
+        parts = resolved.relative_to(root).parts
+    except ValueError:
+        return False
+    folded_parts = tuple(part.casefold() for part in parts)
+    return (any(re.fullmatch(r"claude-settings-.*\.json", part) is not None
+                for part in folded_parts)
+            or any(part in {"tasks", "bash-edit-diff"} for part in folded_parts))
+
+
 def inside_tmpdir(path: str, tmpdir: str | None) -> bool:
     """Whether `path` resolves strictly inside the dispatch's temporary directory.
 
@@ -2173,6 +2190,13 @@ def check_file_edit(tool_name: str, tool_input, policy: StagePolicy, *,
         path = (tool_input or {}).get(FILE_EDIT_TOOLS[tool_name])
         if not isinstance(path, str) or not path.strip():
             raise PolicyError("the edit names no file")
+        absolute_path = path
+        if not os.path.isabs(absolute_path):
+            if not cwd:
+                raise PolicyError("a relative path needs the working directory")
+            absolute_path = os.path.join(cwd, absolute_path)
+        if is_claude_session_state(absolute_path, policy.tmpdir):
+            raise PolicyError("Claude's session settings, tasks and edit-diff state need exact edit consent")
         protected = credential_reason([path], policy, cwd)
         if protected:
             return Decision(False, protected, rule="credential_guard")
@@ -2182,12 +2206,8 @@ def check_file_edit(tool_name: str, tool_input, policy: StagePolicy, *,
         if policy.role not in WRITING_ROLES and not is_tmpdir_helper(path, policy.tmpdir):
             raise PolicyError(f"a {policy.role} stage edits only its comment, report, reply "
                               "and check-log files in $TMPDIR")
-        if not os.path.isabs(path):
-            if not cwd:
-                raise PolicyError("a relative path needs the working directory")
-            path = os.path.join(cwd, path)
-        literal = Path(os.path.normpath(path))
-        resolved = Path(path).resolve(strict=False)
+        literal = Path(os.path.normpath(absolute_path))
+        resolved = Path(absolute_path).resolve(strict=False)
         for candidate in (literal, resolved):
             # Windows also reaches `.git` as `.git.`, `.git ` and `.git::$INDEX_ALLOCATION`.
             if any(part.casefold().split(":", 1)[0].rstrip(" .") == ".git"
@@ -3863,12 +3883,19 @@ def allowed_tool_patterns(policy: StagePolicy) -> list[str]:
         # The hook validates names and resolved paths, including symlinks.
         for tmpdir in (policy.tmpdir, str(Path(policy.tmpdir).resolve(strict=False))):
             root = _absolute_rule_path(tmpdir)
-            patterns += [f"Edit({root}/{name})" for name in TMPDIR_HELPER_FILES]
-            patterns += [f"Edit({root}/claude-*/{name})" for name in TMPDIR_HELPER_FILES]
+            if policy.role in WRITING_ROLES:
+                # Implement/resolve agents may use arbitrary scratch files in
+                # their isolated per-dispatch directory. The operation hook
+                # still protects credentials and .git paths.
+                patterns.append(f"Edit({root}/**)")
+            else:
+                patterns += [f"Edit({root}/{name})" for name in TMPDIR_HELPER_FILES]
+                patterns += [f"Edit({root}/claude-*/{name})" for name in TMPDIR_HELPER_FILES]
             patterns += [f"Read({root}/**)"]
             if policy.role in REVIEW_ROLES:
                 patterns += [f"Read({root}/delta.diff)", f"Read({root}/claude-*/delta.diff)"]
-            patterns += [f"Edit({root}/*.log)", f"Edit({root}/claude-*/*.log)"]
+            if policy.role not in WRITING_ROLES:
+                patterns += [f"Edit({root}/*.log)", f"Edit({root}/claude-*/*.log)"]
         patterns += [pattern.replace("Edit(", "Write(") for pattern in list(patterns)
                      if pattern.startswith("Edit(")]
     return list(dict.fromkeys(patterns))
