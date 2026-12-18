@@ -1161,7 +1161,12 @@ class StageDispatch:
                 try:
                     self.remote.publish_review(self.repo_id, change_request_id, body)
                 except self.api.CycleDriverError:
-                    # The POST may have succeeded. Confirm it, never blindly repeat it.
+                    # The POST may have succeeded. Use the existing bounded
+                    # publication reconciliation and persist an unreadable
+                    # attempt before a later cycle is allowed to retry it.
+                    stopped = self.after_publication(role, change_request_id, attempt, reported)
+                    if stopped is not None:
+                        return reported, stopped
                     current = self.remote.comments(self.repo_id, change_request_id)
                     if not any(c.body == body and c.author and c.author.casefold() in
                                self.api.trusted_logins(self.trusted_authors) for c in current):

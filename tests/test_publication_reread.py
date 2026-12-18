@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -450,7 +451,7 @@ class RereviewRereadTests(_RereadCases):
 class RuntimeReviewPublicationTests(RunCycleTestCase):
     class Remote(th.FakeRemote):
         def publish_review(self, repo_id, change_request_id, body):
-            self.items.append(th.comment(len(self.items) + 1, None, extra=body))
+            self.items.append(replace(th.comment(len(self.items) + 1, None), body=body))
 
     def test_interrupted_review_does_not_publish_and_relaunch_assigns_ids(self):
         remote = self.Remote()
@@ -472,6 +473,21 @@ class RuntimeReviewPublicationTests(RunCycleTestCase):
         recovered = rc.recover_comment_history(remote.items, trusted_authors=("reviewer",))
         self.assertEqual(["REV-001"], [item.id for item in recovered.findings])
         self.assertIsNotNone(recovered.active_review)
+
+    def test_uncertain_runtime_post_is_confirmed_without_a_duplicate(self):
+        class UncertainRemote(self.Remote):
+            def publish_review(self, repo_id, change_request_id, body):
+                super().publish_review(repo_id, change_request_id, body)
+                raise rc.CycleDriverError("POST response lost")
+
+        remote = UncertainRemote()
+        result = block("APPROVED", change_request_id=REQUEST, head_sha=remote.head,
+                       reviewed_head_sha=remote.head, blocking_findings=[], findings=[])
+        report = self.run_cycle(Scripted("codex"), Scripted("claude", reviews=[result]),
+                                start_from="review", change_request_id=REQUEST,
+                                history_remote=remote, trusted_authors=("reviewer",))
+        self.assertEqual(rc.APPROVED_END, report.status, report.notes)
+        self.assertEqual(1, len(remote.items))
 
     def test_explicit_resolve_receives_canonical_four_review_history(self):
         remote = self.Remote()
