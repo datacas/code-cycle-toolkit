@@ -63,6 +63,7 @@ a contract breach. This inventory adds no new permission or veto.
 | `run_cycle.recovery_evidence.call` | 1 | report-with-cause: authoritative recovery evidence unavailable |
 | `run_cycle.read_change_request_comments` | 1 | report-with-cause: comments unavailable, no invented findings |
 | `run_cycle.probe_change_request` | 1 | report-with-cause: freshness unavailable |
+| `run_cycle.GitHubHistoryRemote.publish_review` | 1 | report-with-cause: an unlaunched or timed-out upload is uncertain, so the caller re-reads the change request before any retry |
 | `run_cycle._normalize_test_payload` | 2 | degrade-to-not_verified: invalid evidence and failed plan cap cannot establish verification |
 | `run_cycle._main_worktree_root` | 1 | safe-to-swallow: optional root discovery returns absent |
 | `cycle.CycleRecorder.__init__` | 1 | safe-to-swallow: quota persistence is optional |
