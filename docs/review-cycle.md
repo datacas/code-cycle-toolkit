@@ -248,7 +248,9 @@ the latest valid, trusted, completed review receipt. If it is the same head,
 record a `no_progress` stop naming the head and duplicate dispatch. A later
 resolution receipt permits the automatic rereview that verifies that
 resolution. An explicit `--from review` or `--from rereview` may review the
-same head.
+same head, unless its latest trusted receipt is a completed runtime review the
+relaunch can reuse, as [Resume while awaiting CI](#resume-while-awaiting-ci)
+describes.
 
 **Order under `parallel`:** complete and validate the review receipt first, then
 run the CI gate once for that reviewed SHA. A clean `APPROVED` or
@@ -298,7 +300,7 @@ SHAs; the event is attributed to the stage about to run.
 
 ### Resume while awaiting CI
 
-`run_cycle.py --from rereview --pr <n> --ci-policy parallel` reads the change request's trusted comments first. When the latest receipt is a clean `review` or `rereview` of the PR's current head and the published findings block nothing, no review is dispatched: the cycle only runs the gate. A moved head, a later receipt from another stage, a malformed receipt, or a blocking finding reviews the current head instead, and a change request whose state cannot be read stops as `BLOCKED`. `--from review` always runs a fresh initial review. A [manual rereview](#manual-rereview) receipt is never reused this way, however clean and trusted.
+`run_cycle.py --from rereview --pr <n> --ci-policy parallel` reads the change request's trusted comments first. When the latest receipt is a clean `review` or `rereview` of the PR's current head and the published findings block nothing, no review is dispatched: the cycle only runs the gate. A moved head, a later receipt from another stage, a malformed receipt, or a blocking finding reviews the current head instead, and a change request whose state cannot be read stops as `BLOCKED`. On GitHub, `--from review` reuses a completed review the same way (#565): a clean one under `parallel` goes to the gate, and a runtime-published `CHANGES_REQUESTED` that is still the active review of the current head continues at resolution. An interrupted review left no completed receipt, so its relaunch dispatches a fresh initial review, as does any other case, including a rejected receipt. A [manual rereview](#manual-rereview) receipt is never reused this way, however clean and trusted.
 
 ## Manual rereview
 

@@ -352,7 +352,7 @@ run. If the host cannot select a worktree, the workflow stops with an actionable
 
 ```bash
 python3 ~/.code-cycle/runtime/run_cycle.py --task 72 --pr 74 --from resolve   # resolve -> rereview loop
-python3 ~/.code-cycle/runtime/run_cycle.py --task 72 --pr 74 --from review    # fresh initial review, then loop
+python3 ~/.code-cycle/runtime/run_cycle.py --task 72 --pr 74 --from review    # initial review (a completed one of this head is reused), then loop
 python3 ~/.code-cycle/runtime/run_cycle.py --task 72 --pr 74 --from rereview  # rereview first, then loop
 ```
 
