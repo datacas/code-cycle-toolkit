@@ -8,6 +8,7 @@ called absent, and a read failure is never read as an absence.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import sqlite3
 import sys
@@ -447,12 +448,12 @@ class RereviewRereadTests(_RereadCases):
 
 
 class RuntimeReviewPublicationTests(RunCycleTestCase):
-    def test_interrupted_review_does_not_publish_and_relaunch_assigns_ids(self):
-        class Remote(th.FakeRemote):
-            def publish_review(self, repo_id, change_request_id, body):
-                self.items.append(th.comment(len(self.items) + 1, None, extra=body))
+    class Remote(th.FakeRemote):
+        def publish_review(self, repo_id, change_request_id, body):
+            self.items.append(th.comment(len(self.items) + 1, None, extra=body))
 
-        remote = Remote()
+    def test_interrupted_review_does_not_publish_and_relaunch_assigns_ids(self):
+        remote = self.Remote()
         finding = dict(id="REV-001", title="A finding", path="src/code.py",
                        description="Evidence", severity="low", status="open",
                        blocks_approval=False)
@@ -471,6 +472,41 @@ class RuntimeReviewPublicationTests(RunCycleTestCase):
         recovered = rc.recover_comment_history(remote.items, trusted_authors=("reviewer",))
         self.assertEqual(["REV-001"], [item.id for item in recovered.findings])
         self.assertIsNotNone(recovered.active_review)
+
+    def test_explicit_resolve_receives_canonical_four_review_history(self):
+        remote = self.Remote()
+        for number, (title, status) in enumerate([
+                ("Adoption stage", "BLOCKED"),
+                ("Stale quota checkpoint", "REVIEW_PASSED_AWAITING_CI"),
+                ("Adoption stage", "REVIEW_PASSED_AWAITING_CI"),
+                ("Stale lock", "REVIEW_PASSED_AWAITING_CI")], 1):
+            receipt = dict(schema=2, repo=REPO, change_request_id=REQUEST,
+                           stage="review", head_sha=remote.head,
+                           attempt_id=f"attempt-{number}", status=status,
+                           finding_outcomes=[dict(id="REV-001", status="open")])
+            body = "\n".join([
+                f"#### [CCR-20261130-{number:03}] · reviewer · openai/model→? · high · schema:2",
+                f"#### [REV-001] · low · open · - · blocks:no — {title}",
+                "<!-- code-cycle-stage " + json.dumps(receipt) + " -->",
+            ])
+            remote.items.append(th.comment(number, None, extra=body))
+
+        class Resolver(Scripted):
+            def spoken(self, task):
+                self.prompt = task
+                return block("BLOCKED")
+
+        resolver = Resolver("codex")
+        # Stop only from the deliberately blocked fixture resolver, after it
+        # has received all three completed findings with canonical IDs.
+        self.run_cycle(resolver, Scripted("claude"), start_from="resolve",
+                       change_request_id=REQUEST, history_remote=remote,
+                       trusted_authors=("reviewer",))
+        self.assertIn("Runtime-reconciled finding history", resolver.prompt)
+        for title in ("Stale quota checkpoint", "Adoption stage", "Stale lock"):
+            self.assertIn(title, resolver.prompt)
+        for finding_id in ("REV-002", "REV-003", "REV-004"):
+            self.assertIn(finding_id, resolver.prompt)
 
 
 # The shared cases run through the two classes above, not on their own.

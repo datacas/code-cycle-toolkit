@@ -694,6 +694,14 @@ class GhTests(PolicyTestCase):
                 with self.subTest(role=role, command=command):
                     self.denied(command, policy)
 
+    def test_runtime_owned_reviews_keep_provider_reads(self) -> None:
+        for role in ("review", "rereview"):
+            policy = replace(self.policy(role), runtime_review_publication=True)
+            self.allowed("gh pr view 7 --json headRefOid", policy)
+            self.allowed("gh pr diff 7", policy)
+            self.denied("gh pr comment 7 --body-file $TMPDIR/report.md", policy)
+            self.denied("gh pr review 7 --comment --body-file $TMPDIR/report.md", policy)
+
     def test_writers_publish_on_their_own_change_request_and_work_item(self) -> None:
         implement = self.policy("implement", change_request_id=None)
         for command in ("gh pr create --title 'feat: x' --body-file $TMPDIR/body.md --base main",

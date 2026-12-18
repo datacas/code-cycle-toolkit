@@ -266,6 +266,8 @@ class StageDispatch:
                     "claude_allowed_commands": (self.allowed_test_command,),
                 }
             command_policy = self.stage_policy(role, change_request_id)
+            if command_policy is not None and stage_kwargs.get("runtime_review_publication"):
+                command_policy = self.api.replace(command_policy, runtime_review_publication=True)
             if artifact is not None and command_policy is not None:
                 command_policy = self.api.replace(command_policy, evidence_paths=(str(artifact.path),))
             if snapshot_file is not None and command_policy is not None:
@@ -988,7 +990,8 @@ class StageDispatch:
             try:
                 prior_comments = self.remote.comments(self.repo_id, change_request_id)
                 prior_review = recover_comment_history(
-                    prior_comments, trusted_authors=self.trusted_authors)
+                    prior_comments, trusted_authors=self.trusted_authors,
+                    scope=(self.repo_id, change_request_id))
             except (self.api.CycleDriverError, self.api.ContractError) as error:
                 return self.api.Reported(), self.stop(
                     f"review history cannot be reconciled: {error}", "BLOCKED")
@@ -1060,7 +1063,8 @@ class StageDispatch:
             # A re-dispatch for a recovered verdict keeps the recovered attempt.
             self.state.review_attempts = (set(self.state.review_attempts) if not recover else set()) | (
                 {dispatched} if isinstance(dispatched, str) else set())
-        if (recover and self.state.pending_recovery is None and tampered is None and reported.status is None
+        if (recover and not runtime_review and self.state.pending_recovery is None
+                and tampered is None and reported.status is None
                 and result is not None and not result.asynchronous
                 and result.error_code in ({"unreadable_result", "no_error_report"} | (
                     {"environment_restricted", "permission_required"}
@@ -1143,7 +1147,16 @@ class StageDispatch:
                                **review_plan)
                 normalized, body = prepare_runtime_review(prior_review, payload, receipt, run)
                 current = self.remote.comments(self.repo_id, change_request_id)
-                if current != prior_comments:
+                # Ordinary discussion can arrive while a reviewer runs. Only
+                # changes to the trusted contract can conflict with assignment.
+                current_review = recover_comment_history(
+                    current, trusted_authors=self.trusted_authors,
+                    scope=(self.repo_id, change_request_id))
+                if (current_review.findings != prior_review.findings
+                        or current_review.identities != prior_review.identities
+                        or current_review.paths != prior_review.paths
+                        or current_review.active_review != prior_review.active_review
+                        or current_review.reserved_ids != prior_review.reserved_ids):
                     raise self.api.ContractError("review comment history changed during dispatch")
                 try:
                     self.remote.publish_review(self.repo_id, change_request_id, body)

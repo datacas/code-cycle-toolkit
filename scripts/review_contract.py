@@ -774,7 +774,8 @@ def _review_metadata(body: str) -> dict | None:
 
 
 def recover_comment_history(
-    comments: Iterable[ProviderComment], *, trusted_authors: Iterable[str]
+    comments: Iterable[ProviderComment], *, trusted_authors: Iterable[str],
+    scope: tuple[str, str] | None = None,
 ) -> ReviewRecord:
     """Fold complete change-request comments, oldest first, into one record.
 
@@ -821,9 +822,12 @@ def recover_comment_history(
             continue
         receipt = _review_receipt(comment.body, record)
         metadata = _review_metadata(comment.body)
+        if receipt is not None and scope is not None:
+            if (receipt["repo"], receipt["change_request_id"]) != scope:
+                raise ContractError("independent review receipt is for another change request")
         legacy_scope = None
         if receipt is not None and metadata is None:
-            scope = (receipt["repo"], receipt["change_request_id"], receipt["head_sha"])
+            review_scope = (receipt["repo"], receipt["change_request_id"], receipt["head_sha"])
             attempt = receipt["attempt_id"]
             if attempt in seen_attempts:
                 if seen_attempts[attempt] != comment.body:
@@ -838,7 +842,7 @@ def recover_comment_history(
                 recovered.runs.extend(record.runs)
                 runs.update(run.id for run in record.runs)
                 continue
-            legacy_scope = scope
+            legacy_scope = review_scope
             recovered.active_review = attempt
         elif metadata is not None:
             receipts, problems = read_stage_evidence(comment.body)
@@ -853,8 +857,11 @@ def recover_comment_history(
                     or len(record.review_runs) != 1 or record.triage_runs
                     or metadata.get("attempt_id") != receipts[0]["attempt_id"]
                     or metadata.get("head_sha") != receipts[0]["head_sha"]
-                    or metadata.get("supersedes") != recovered.active_review):
+                    or metadata.get("supersedes") != recovered.active_review
+                    or metadata.get("run_id") != record.review_runs[0].id):
                 raise ContractError("runtime review metadata is not bound to a completed receipt")
+            if scope is not None and (receipts[0]["repo"], receipts[0]["change_request_id"]) != scope:
+                raise ContractError("runtime review belongs to another change request")
             identities = metadata.get("identities")
             paths = metadata.get("paths")
             statuses = {f.id: f.status for f in record.findings}
@@ -884,6 +891,21 @@ def recover_comment_history(
         current = _current_review(
             [(run.id, run.kind) for run in record.runs],
             [receipt["stage"] for receipt in read_stage_evidence(comment.body)[0]])
+        if metadata is None and legacy_scope is None and current is not None:
+            receipts, problems = read_stage_evidence(comment.body)
+            if (not problems and len(receipts) == 1
+                    and receipts[0]["stage"] in {"review", "rereview"}
+                    and (scope is None or
+                         (receipts[0]["repo"], receipts[0]["change_request_id"]) == scope)):
+                own = receipts[0]
+                if own["status"] in _COMPLETED_REVIEWS:
+                    recovered.active_review = own["attempt_id"]
+                elif own["status"] in {"BLOCKED", "FAILED"}:
+                    recovered.reserved_ids.update(f.id for f in record.findings)
+                    recovered.recovery_notes.append(f"comment {comment.id or number}: incomplete review")
+                    recovered.runs.extend(record.runs)
+                    runs.update(run.id for run in record.runs)
+                    continue
         if current in runs:
             recovered.recovery_notes.append(
                 f"comment {comment.id or number} published duplicate review run {current}")
@@ -1057,7 +1079,7 @@ def prepare_runtime_review(
     receipt = {**receipt, "status": status, "finding_outcomes": [
         {"id": f.id, "status": f.status} for f in findings.values() if f.id in touched]}
     metadata = dict(version=1, attempt_id=receipt["attempt_id"], head_sha=receipt["head_sha"],
-                    supersedes=prior.active_review, identities=identities,
+                    run_id=run.id, supersedes=prior.active_review, identities=identities,
                     paths={fid: paths.get(fid, "") for fid in findings})
     open_count = sum(f.status == "open" for f in findings.values())
     lines = [format_run_line(run), "", f"**{status}** at `{receipt['head_sha']}`.",
