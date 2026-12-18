@@ -669,6 +669,75 @@ class CommentHistoryRecoveryTests(unittest.TestCase):
             trusted_authors={self.reviewer},
         )
 
+    def test_interrupted_and_repeated_reviews_reconcile_independent_ids(self) -> None:
+        import json
+
+        def review(number, status, titles):
+            findings = [
+                contract.Finding(f"REV-{i:03}", "low", "open", False, title)
+                for i, title in enumerate(titles, 1)
+            ]
+            receipt = dict(schema=2, repo="owner/repo", change_request_id="554",
+                           stage="review", attempt_id=f"attempt-{number}",
+                           head_sha="a" * 40, status=status,
+                           finding_outcomes=[dict(id=f.id, status=f.status) for f in findings])
+            return "\n".join([
+                f"#### [CCR-20261130-{number:03}] · reviewer · openai/model→? · high · schema:2",
+                *(contract.format_finding_header(f) for f in findings),
+                "<!-- code-cycle-stage " + json.dumps(receipt) + " -->",
+            ])
+
+        bodies = [
+            review(1, "BLOCKED", ["Adoption stage", "Interrupted only"]),
+            review(2, "REVIEW_PASSED_AWAITING_CI", ["Stale quota checkpoint"]),
+            review(3, "REVIEW_PASSED_AWAITING_CI", ["Adoption stage", "Missing test"]),
+            review(4, "REVIEW_PASSED_AWAITING_CI", ["Stale lock", "Adoption stage"]),
+        ]
+        recovered = self.recover(*bodies)
+        titles = {f.title: f.id for f in recovered.findings}
+        self.assertEqual(set(titles), {"Stale quota checkpoint", "Adoption stage",
+                                      "Missing test", "Stale lock"})
+        self.assertEqual(len(set(titles.values())), 4)
+        self.assertEqual(recovered.findings, self.recover(*bodies).findings)
+        self.assertTrue(all(f.status == "open" for f in recovered.findings))
+        self.assertEqual("attempt-4", recovered.active_review)
+        self.assertEqual(set(titles.values()), set(recovered.identities))
+        self.assertTrue({"REV-001", "REV-002"}.isdisjoint(titles.values()))
+
+    def test_runtime_snapshot_keeps_identity_and_unreported_open_findings(self):
+        run = contract.RunLine("CCR-" + "a" * 32, "reviewer",
+                               contract.ModelSpec("openai", "model", None), "high")
+
+        def candidate(title, local_id="REV-001"):
+            return dict(id=local_id, title=title, path="src/code.py", description="Evidence",
+                        status="open", severity="low", blocks_approval=False)
+
+        def publish(prior, attempt, candidates):
+            receipt = dict(schema=2, repo="owner/repo", change_request_id="1",
+                           stage="review", head_sha="a" * 40, attempt_id=attempt,
+                           status="REVIEW_PASSED_AWAITING_CI")
+            return contract.prepare_runtime_review(
+                prior, dict(findings=candidates), receipt, run)
+
+        _, first = publish(contract.ReviewRecord(), "first",
+                           [candidate("A"), candidate("B", "REV-002")])
+        prior = self.recover(first)
+        _, second = publish(prior, "second", [candidate("A"), candidate("C", "REV-002")])
+        final = self.recover(first, second, second)
+        self.assertEqual(["REV-001", "REV-002", "REV-003"], [f.id for f in final.findings])
+        self.assertEqual(["A", "B", "C"], [f.title for f in final.findings])
+        self.assertEqual(prior.identities["REV-001"], final.identities["REV-001"])
+        self.assertEqual("open", final.findings[1].status)
+        self.assertEqual("second", final.active_review)
+        with self.assertRaises(contract.FindingCollisionError):
+            publish(prior, "third", [{**candidate("C"), "matches_id": "REV-001"}])
+
+        # A same-title candidate in another file has a different identity.
+        _, third = publish(final, "third", [{**candidate("A"), "path": "src/other.py"}])
+        distinct = self.recover(first, second, third)
+        self.assertEqual("REV-004", distinct.findings[-1].id)
+        self.assertNotEqual(distinct.identities["REV-001"], distinct.identities["REV-004"])
+
     def test_an_omitted_finding_survives_a_later_comment(self) -> None:
         record = self.recover(
             "#### [REV-001] · high · open · - · blocks:yes — First",

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
@@ -352,6 +353,10 @@ class ReviewRecord:
     findings: list[Finding] = field(default_factory=list)
     attribution: dict[str, str] = field(default_factory=dict)
     recovery_notes: list[str] = field(default_factory=list)
+    identities: dict[str, str] = field(default_factory=dict)
+    paths: dict[str, str] = field(default_factory=dict)
+    reserved_ids: set[str] = field(default_factory=set)
+    active_review: str | None = None
 
     @property
     def review_runs(self) -> list[RunLine]:
@@ -707,6 +712,67 @@ def _contains_recovery_contract_header(text: str) -> bool:
     return False
 
 
+_COMPLETED_REVIEWS = {"APPROVED", "CHANGES_REQUESTED", "REVIEW_PASSED_AWAITING_CI"}
+_REVIEW_METADATA = re.compile(r"<!-- code-cycle-review\s+(.*?)\s*-->", re.DOTALL)
+
+
+def _review_receipt(body: str, record: ReviewRecord) -> dict | None:
+    """Recognize an independent, attempt-bound review, never a resolution delta."""
+    receipts, problems = read_stage_evidence(body)
+    if problems or len(receipts) != 1 or len(record.review_runs) != 1 or record.triage_runs:
+        return None
+    receipt = receipts[0]
+    if receipt["stage"] != "review" or receipt_provenance(receipt) != RUNTIME_PROVENANCE:
+        return None
+    outcomes = {item["id"]: item["status"] for item in receipt["finding_outcomes"]}
+    headers = {finding.id: finding.status for finding in record.findings}
+    if receipt["status"] in _COMPLETED_REVIEWS and outcomes != headers:
+        return None
+    if any(headers.get(fid) != status for fid, status in outcomes.items()):
+        return None
+    if any(f.status != "open" or f.triaged or not f.title for f in record.findings):
+        return None
+    return receipt
+
+
+def _normalized_title(title: str) -> str:
+    return " ".join(title.casefold().split())
+
+
+def _legacy_paths(body: str) -> dict[str, str]:
+    """Read the conventional file:line reference near each legacy heading."""
+    paths: dict[str, str] = {}
+    current: str | None = None
+    for line in body.splitlines():
+        finding = parse_finding_header(line)
+        if finding is not None:
+            current = finding.id
+        elif current is not None and current not in paths:
+            match = re.match(r"^\s*`([^\x60\n]+?):\d+(?:-\d+)?`", line)
+            if match:
+                paths[current] = match.group(1)
+    return paths
+
+
+def _identity(receipt: dict, original_id: str) -> str:
+    return uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([
+        receipt["repo"], receipt["change_request_id"], receipt["attempt_id"], original_id
+    ])).hex
+
+
+def _review_metadata(body: str) -> dict | None:
+    matches = _REVIEW_METADATA.findall(body)
+    if not matches:
+        return None
+    try:
+        value = json.loads(matches[0])
+    except ValueError as error:
+        raise ContractError("malformed runtime review metadata") from error
+    if len(matches) != 1 or not isinstance(value, dict) or value.get("version") != 1:
+        raise ContractError("invalid runtime review metadata")
+    return value
+
+
 def recover_comment_history(
     comments: Iterable[ProviderComment], *, trusted_authors: Iterable[str]
 ) -> ReviewRecord:
@@ -729,6 +795,8 @@ def recover_comment_history(
     findings: dict[str, Finding] = {}
     positions: dict[str, int] = {}
     runs: set[str] = set()
+    legacy_origins: dict[str, tuple[str, str, str]] = {}
+    seen_attempts: dict[str, str] = {}
     saw_trusted_comment = False
     saw_untrusted_contract_header = False
 
@@ -751,6 +819,68 @@ def recover_comment_history(
                 f"comment {number} from {comment.author!r} skipped: {error}"
             )
             continue
+        receipt = _review_receipt(comment.body, record)
+        metadata = _review_metadata(comment.body)
+        legacy_scope = None
+        if receipt is not None and metadata is None:
+            scope = (receipt["repo"], receipt["change_request_id"], receipt["head_sha"])
+            attempt = receipt["attempt_id"]
+            if attempt in seen_attempts:
+                if seen_attempts[attempt] != comment.body:
+                    raise FindingCollisionError(f"review attempt {attempt} has incompatible publications")
+                continue
+            seen_attempts[attempt] = comment.body
+            if len({f.id for f in record.findings}) != len(record.findings):
+                raise FindingCollisionError(f"duplicate finding ID in review comment {number}")
+            if receipt["status"] not in _COMPLETED_REVIEWS:
+                recovered.reserved_ids.update(f.id for f in record.findings)
+                recovered.recovery_notes.append(f"comment {comment.id or number}: incomplete review")
+                recovered.runs.extend(record.runs)
+                runs.update(run.id for run in record.runs)
+                continue
+            legacy_scope = scope
+            recovered.active_review = attempt
+        elif metadata is not None:
+            receipts, problems = read_stage_evidence(comment.body)
+            attempt = metadata.get("attempt_id")
+            if isinstance(attempt, str) and attempt in seen_attempts:
+                if seen_attempts[attempt] != comment.body:
+                    raise FindingCollisionError(f"review attempt {attempt} has incompatible publications")
+                continue
+            if (problems or len(receipts) != 1
+                    or receipts[0]["stage"] not in {"review", "rereview"}
+                    or receipts[0]["status"] not in _COMPLETED_REVIEWS
+                    or len(record.review_runs) != 1 or record.triage_runs
+                    or metadata.get("attempt_id") != receipts[0]["attempt_id"]
+                    or metadata.get("head_sha") != receipts[0]["head_sha"]
+                    or metadata.get("supersedes") != recovered.active_review):
+                raise ContractError("runtime review metadata is not bound to a completed receipt")
+            identities = metadata.get("identities")
+            paths = metadata.get("paths")
+            statuses = {f.id: f.status for f in record.findings}
+            if (not isinstance(identities, dict) or not isinstance(paths, dict)
+                    or len(statuses) != len(record.findings)
+                    or set(identities) != set(statuses)
+                    or set(paths) != set(identities)
+                    or not findings.keys() <= identities.keys()
+                    or any(statuses.get(item["id"]) != item["status"]
+                           for item in receipts[0]["finding_outcomes"])):
+                raise ContractError("runtime review metadata does not identify every finding")
+            if any(not isinstance(value, str) for value in identities.values()):
+                raise ContractError("invalid runtime review identity")
+            if len(set(identities.values())) != len(identities):
+                raise FindingCollisionError("runtime review reuses an internal identity")
+            for finding_id, identity in identities.items():
+                if (not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{32}", identity)
+                        or not isinstance(paths[finding_id], str)
+                        or recovered.identities.get(finding_id, identity) != identity
+                        or any(other != finding_id and existing == identity
+                               for other, existing in recovered.identities.items())):
+                    raise FindingCollisionError(f"incompatible internal identity for {finding_id}")
+                recovered.identities[finding_id] = identity
+                recovered.paths[finding_id] = paths[finding_id]
+            recovered.active_review = receipts[0]["attempt_id"]
+            seen_attempts[receipts[0]["attempt_id"]] = comment.body
         current = _current_review(
             [(run.id, run.kind) for run in record.runs],
             [receipt["stage"] for receipt in read_stage_evidence(comment.body)[0]])
@@ -762,13 +892,48 @@ def recover_comment_history(
                 recovered.runs.append(run)
                 runs.add(run.id)
         in_comment: dict[str, Finding] = {}
+        canonical_in_comment: set[str] = set()
+        legacy_paths = _legacy_paths(comment.body) if legacy_scope else {}
         for incoming in record.findings:
+            original_id = incoming.id
             snapshot = in_comment.get(incoming.id)
             if snapshot is not None and _finding_id_collision(snapshot, incoming):
                 raise FindingCollisionError(
                     f"{incoming.id} identifies incompatible findings in comment {number}"
                 )
             in_comment[incoming.id] = incoming
+            if legacy_scope is not None:
+                path = legacy_paths.get(original_id, "")
+                candidates = [f for f in findings.values()
+                              if legacy_origins.get(f.id) == legacy_scope
+                              and _normalized_title(f.title) == _normalized_title(incoming.title)
+                              and (not path or not recovered.paths.get(f.id)
+                                   or recovered.paths[f.id] == path)]
+                if len(candidates) > 1:
+                    raise FindingCollisionError(f"ambiguous match for {incoming.title!r}")
+                if candidates:
+                    incoming = replace(incoming, id=candidates[0].id, title=candidates[0].title)
+                elif (incoming.id in recovered.reserved_ids
+                      or (incoming.id in findings
+                          and legacy_origins.get(incoming.id) == legacy_scope
+                          and (_finding_id_collision(findings[incoming.id], incoming)
+                               or (path and recovered.paths.get(incoming.id)
+                                   and path != recovered.paths[incoming.id])))):
+                    incoming = replace(incoming, id=next_finding_id(recovered))
+                elif incoming.id not in findings and legacy_scope in legacy_origins.values():
+                    incoming = replace(incoming, id=next_finding_id(recovered))
+                if incoming.id != original_id:
+                    recovered.recovery_notes.append(
+                        f"comment {comment.id or number}: {original_id} reconciled as {incoming.id}")
+                if incoming.id not in findings:
+                    legacy_origins[incoming.id] = legacy_scope
+                    assert receipt is not None
+                    recovered.identities[incoming.id] = _identity(receipt, original_id)
+                if path:
+                    recovered.paths[incoming.id] = path
+                if incoming.id in canonical_in_comment:
+                    raise FindingCollisionError(f"multiple findings match {incoming.id} in comment {number}")
+                canonical_in_comment.add(incoming.id)
             previous = findings.get(incoming.id)
             if previous is not None and _finding_id_collision(previous, incoming):
                 raise FindingCollisionError(
@@ -784,6 +949,9 @@ def recover_comment_history(
                 recovered.findings.append(merged)
             else:
                 recovered.findings[positions[incoming.id]] = merged
+            if incoming.id not in recovered.identities:
+                recovered.identities[incoming.id] = uuid.uuid5(
+                    uuid.NAMESPACE_URL, f"{comment.id or number}:{incoming.id}").hex
         for finding_id, run_id in record.attribution.items():
             recovered.attribution.setdefault(finding_id, run_id)
 
@@ -796,13 +964,138 @@ def recover_comment_history(
 def next_finding_id(record: ReviewRecord | Iterable[Finding]) -> str:
     """Allocate after the highest numeric REV-ID recovered from all history."""
     findings = record.findings if isinstance(record, ReviewRecord) else record
+    ids = {item.id for item in findings}
+    if isinstance(record, ReviewRecord):
+        ids.update(record.reserved_ids)
     numeric_ids = [
         int(match.group(1))
-        for item in findings
-        if (match := re.fullmatch(rf"{FINDING_PREFIX}(\d+)", item.id)) is not None
+        for finding_id in ids
+        if (match := re.fullmatch(rf"{FINDING_PREFIX}(\d+)", finding_id)) is not None
     ]
     next_number = max(numeric_ids, default=0) + 1
     return f"{FINDING_PREFIX}{next_number:03d}"
+
+
+def prepare_runtime_review(
+    prior: ReviewRecord, payload: dict, receipt: dict, run: RunLine,
+) -> tuple[dict, str]:
+    """Assign persistent identities and publish a complete snapshot.
+
+    Candidate IDs are local to the agent response. Only verified prior IDs can
+    change an existing finding's outcome. Missing findings retain their state.
+    """
+    role = receipt["stage"]
+    new = payload.get("findings" if role == "review" else "new_findings")
+    verified = payload.get("verified_findings", []) if role == "rereview" else []
+    if not isinstance(new, list) or not isinstance(verified, list):
+        raise ContractError("completed review requires finding lists")
+    findings = {f.id: f for f in prior.findings}
+    identities = dict(prior.identities)
+    paths = dict(prior.paths)
+    details: dict[str, str] = {}
+    touched: set[str] = set()
+    candidates: set[str] = set()
+    for candidate in new:
+        if not isinstance(candidate, dict):
+            raise ContractError("review finding must be an object")
+        local_id, title, path = (candidate.get(key) for key in ("id", "title", "path"))
+        if (not isinstance(local_id, str) or not re.fullmatch(r"REV-[0-9]{3,}", local_id)
+                or local_id in candidates or not isinstance(title, str) or not title.strip()
+                or "\n" in title or "\r" in title
+                or not isinstance(path, str) or not path.strip() or "\n" in path or "\r" in path
+                or candidate.get("severity") not in SEVERITIES or candidate.get("status") != "open"
+                or not isinstance(candidate.get("blocks_approval"), bool)):
+            raise ContractError("invalid or duplicate review finding")
+        candidates.add(local_id)
+        matches = [f for f in findings.values()
+                   if _normalized_title(f.title) == _normalized_title(title)
+                   and (not paths.get(f.id) or paths[f.id] == path)]
+        explicit = candidate.get("matches_id")
+        if len(matches) > 1 or (explicit is not None
+                                and (len(matches) != 1 or matches[0].id != explicit)):
+            raise FindingCollisionError(f"ambiguous or incompatible prior match for {title!r}")
+        if matches:
+            previous = matches[0]
+            finding_id = previous.id
+        else:
+            previous = None
+            finding_id = next_finding_id(ReviewRecord(
+                findings=list(findings.values()), reserved_ids=prior.reserved_ids))
+            identities[finding_id] = _identity(receipt, local_id)
+        if finding_id in touched:
+            raise FindingCollisionError(f"multiple candidates match {finding_id}")
+        touched.add(finding_id)
+        paths[finding_id] = path
+        findings[finding_id] = merge_finding(previous, Finding(
+            finding_id, candidate["severity"], "open", candidate["blocks_approval"], title))
+        details[finding_id] = str(candidate.get("description", ""))
+    for candidate in verified:
+        if not isinstance(candidate, dict):
+            raise ContractError("verified finding must be an object")
+        finding_id = candidate.get("id")
+        if not isinstance(finding_id, str) or finding_id not in findings or finding_id in touched:
+            raise FindingCollisionError(f"unknown or duplicate verified finding {finding_id!r}")
+        status = candidate.get("status")
+        if status not in {"still_open", "open", "resolved", "not_applicable"}:
+            raise ContractError(f"invalid verified finding outcome for {finding_id}")
+        previous = findings[finding_id]
+        reason = candidate.get("reason") or candidate.get("description") or candidate.get("evidence")
+        if status in {"resolved", "not_applicable"} and not reason:
+            raise ContractError(f"closure of {finding_id} requires a reason")
+        touched.add(finding_id)
+        open_ = status in {"open", "still_open"}
+        blocks = candidate.get("blocks_approval", previous.blocks_approval) if open_ else False
+        if not isinstance(blocks, bool):
+            raise ContractError(f"invalid approval blocking for {finding_id}")
+        findings[finding_id] = replace(previous, status="open" if open_ else status,
+                                       blocks_approval=blocks)
+        details[finding_id] = str(reason or "")
+    blockers = [f.id for f in findings.values() if f.status == "open" and f.blocks_approval]
+    status = "CHANGES_REQUESTED" if blockers else receipt["status"]
+    if not blockers and status == "CHANGES_REQUESTED":
+        raise ContractError("review requests changes without a blocking finding")
+    receipt = {**receipt, "status": status, "finding_outcomes": [
+        {"id": f.id, "status": f.status} for f in findings.values() if f.id in touched]}
+    metadata = dict(version=1, attempt_id=receipt["attempt_id"], head_sha=receipt["head_sha"],
+                    supersedes=prior.active_review, identities=identities,
+                    paths={fid: paths.get(fid, "") for fid in findings})
+    open_count = sum(f.status == "open" for f in findings.values())
+    lines = [format_run_line(run), "", f"**{status}** at `{receipt['head_sha']}`.",
+             f"{open_count} open findings ({len(blockers)} blocking approval).", "", "<details>",
+             "<summary>Complete review record</summary>", ""]
+    for finding in findings.values():
+        lines += [format_finding_header(finding), paths.get(finding.id, ""),
+                  details.get(finding.id, "Carried forward from earlier review."), ""]
+    verification = {key: payload[key] for key in ("tests", "checks", "security_audit_ran")
+                    if key in payload}
+    if verification:
+        lines += ["Agent-reported verification and audit evidence", "",
+                  "```json", json.dumps(verification, ensure_ascii=True).replace("<", "\\u003c"),
+                  "```", ""]
+    lines += ["</details>", "", "<!-- code-cycle-review " + json.dumps(metadata).replace(
+        ">", "\\u003e") + " -->",
+              "<!-- code-cycle-stage " + json.dumps(receipt) + " -->"]
+    body = "\n".join(lines)
+    validate_staged_triage_comment(body)
+    # Descriptions are untrusted: they may not inject contract lines or receipts.
+    parsed = parse_comment(body)
+    if (parsed.findings != [replace(f, legacy=False) for f in findings.values()]
+            or parsed.runs != [run] or stage_evidence(body) != [receipt]
+            or _review_metadata(body) != metadata):
+        raise ContractError("review text changes the machine-readable contract")
+    normalized = {**payload, "status": status, "blocking_findings": blockers}
+    items = [dict(id=f.id, title=f.title, severity=f.severity, status=f.status,
+                  disposition=f.disposition, blocks_approval=f.blocks_approval,
+                  path=paths.get(f.id, ""), description=details.get(f.id, ""))
+             for f in findings.values()]
+    if role == "review":
+        normalized["findings"] = items
+    else:
+        normalized["new_findings"] = [f for f in items if f["id"] not in prior.identities]
+        normalized["verified_findings"] = [
+            {**f, "status": "still_open" if f["status"] == "open" else f["status"]}
+            for f in items if f["id"] in prior.identities]
+    return normalized, body
 
 
 def disposition_conflicts(

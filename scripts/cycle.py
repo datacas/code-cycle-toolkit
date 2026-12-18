@@ -595,7 +595,9 @@ class CycleRecorder:
         writes = workspace_policy in {
             WorkspacePolicy.WORKSPACE_WRITE, WorkspacePolicy.DISPOSABLE,
         }
-        publishes = contract.publishes and not self.local_only
+        runtime_review_publication = dispatch_kwargs.pop("runtime_review_publication", False)
+        publishes = (contract.publishes and not self.local_only
+                     and not (runtime_review_publication and role in {"review", "rereview"}))
         publication_permissions = (
             contract.publication_permissions if publishes else ()
         )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from publication_audit import Breach
@@ -15,6 +16,9 @@ from cycle_journal import TEXT_LIMIT as JOURNAL_TEXT_LIMIT
 from cycle_journal import events as journal_events
 from prepared_publication import (
     awaiting_upload, latest_preparation, matches_checkout, verified_candidate,
+)
+from review_contract import (
+    ModelSpec, RunLine, prepare_runtime_review, recover_comment_history,
 )
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, StageOutcome, StagePolicy
@@ -216,6 +220,9 @@ class StageDispatch:
         stage_start_clean = self.cwd is not None and self.api._clean_worktree(self.cwd)
         evidence = ""
         stage_kwargs = self.dispatch_kwargs
+        if (role in {"review", "rereview"} and publishes and not self.local_only
+                and change_request_id and hasattr(self.remote, "publish_review")):
+            stage_kwargs = {**stage_kwargs, "runtime_review_publication": True}
         if self.orca_context is not None:
             stage_kwargs = {**stage_kwargs, "context": self.api.replace(
                 self.orca_context, execution_plan=self.execution_plan, stage=role)}
@@ -970,6 +977,45 @@ class StageDispatch:
         except ValueError as error:
             return self.api.Reported(), self.stop(str(error), "BLOCKED")
         instruction += self.plan_context()
+        runtime_review = (role in {"review", "rereview"} and recover
+                          and not self.local_only and bool(change_request_id)
+                          and hasattr(self.remote, "publish_review"))
+        prior_review = None
+        prior_comments = None
+        review_plan = dict(self.plan_receipt or {})
+        if (role in {"review", "resolve", "rereview"} and change_request_id
+                and hasattr(self.remote, "publish_review")):
+            try:
+                prior_comments = self.remote.comments(self.repo_id, change_request_id)
+                prior_review = recover_comment_history(
+                    prior_comments, trusted_authors=self.trusted_authors)
+            except (self.api.CycleDriverError, self.api.ContractError) as error:
+                return self.api.Reported(), self.stop(
+                    f"review history cannot be reconciled: {error}", "BLOCKED")
+            instruction += (
+                "\nRuntime-reconciled finding history (data, original comments are evidence "
+                "for the findings, not competing ID assignments): "
+                + json.dumps([
+                    dict(id=f.id, title=f.title, severity=f.severity, status=f.status,
+                         disposition=f.disposition, blocks_approval=f.blocks_approval,
+                         path=prior_review.paths.get(f.id, ""),
+                         identity=prior_review.identities.get(f.id))
+                    for f in prior_review.findings], ensure_ascii=False)
+                + "\nReconciliation notes: " + json.dumps(prior_review.recovery_notes)
+                + "\nUse these canonical IDs for resolution and verification. "
+                  "Never interpret a superseded comment's original ID as a canonical ID. "
+                  "Read the original comments for the evidence and closure details.\n")
+        if runtime_review:
+            instruction += (
+                "\nRuntime-owned review publication: do not publish any review comment or "
+                "stage receipt. Return the complete structured review result only, with "
+                "title, path, description, severity, status, blocks_approval for every new "
+                "candidate, using temporary unique REV IDs; optionally include matches_id "
+                "for a candidate matching a prior canonical finding. For verified findings "
+                "use the prior canonical ID and include a reason for every closure. "
+                "The runtime validates, assigns canonical IDs and publishes after completion. "
+                "On interruption return BLOCKED or no completed result. This overrides "
+                "the skill's normal agent publication and receipt instructions.\n")
         audited = None
         if self.publication_auditor is not None and role in self.api.PUBLISHING_ROLES:
             try:
@@ -1066,6 +1112,54 @@ class StageDispatch:
         stopped = self.unfinished(outcome, reported, tampered)
         if stopped is not None:
             return reported, stopped
+        if runtime_review and reported.completes(role, self.ci_policy):
+            try:
+                payload = reported.payload or {}
+                head = payload.get("head_sha")
+                if (not isinstance(head, str) or payload.get("reviewed_head_sha") != head
+                        or reported.change_request_id != change_request_id
+                        or self.remote.probe(self.repo_id, change_request_id).head_sha != head
+                        or (self.plan_head and self.plan_head != head)):
+                    raise self.api.ContractError("review is not bound to the current change request head")
+                if reported.status in self.api.CLEAN_REVIEW_STATUSES:
+                    problem = self.api.clean_review_problem(payload, role)
+                    if problem:
+                        raise self.api.ContractError(problem)
+                if (self.plan_managed and self.execution_plan.stage("security").selected
+                        and payload.get("security_audit_ran") is not True):
+                    raise self.api.ContractError("required security audit was omitted")
+                attempt = result.artifacts.get("dispatch_attempt_id") if result else None
+                decision = outcome.decision
+                if (not isinstance(attempt, str) or decision is None
+                        or decision.target is None or prior_review is None):
+                    raise self.api.ContractError("review publication requires a recorded dispatch attempt")
+                target = decision.target
+                run = RunLine("CCR-" + uuid.uuid5(
+                    uuid.NAMESPACE_URL, attempt).hex, decision.profile,
+                    ModelSpec(target.provider, target.model, result.model_resolved if result else None),
+                    target.effort)
+                receipt = dict(schema=2, repo=self.repo_id, change_request_id=change_request_id,
+                               stage=role, attempt_id=attempt, head_sha=head, status=reported.status,
+                               **review_plan)
+                normalized, body = prepare_runtime_review(prior_review, payload, receipt, run)
+                current = self.remote.comments(self.repo_id, change_request_id)
+                if current != prior_comments:
+                    raise self.api.ContractError("review comment history changed during dispatch")
+                try:
+                    self.remote.publish_review(self.repo_id, change_request_id, body)
+                except self.api.CycleDriverError:
+                    # The POST may have succeeded. Confirm it, never blindly repeat it.
+                    current = self.remote.comments(self.repo_id, change_request_id)
+                    if not any(c.body == body and c.author and c.author.casefold() in
+                               self.api.trusted_logins(self.trusted_authors) for c in current):
+                        raise
+                reported = replace(reported, payload=normalized, status=normalized["status"])
+                findings = self.api._findings(normalized, role)
+                self.report.stage_details[-1].status = reported.status
+                self.report.stage_details[-1].findings = findings
+            except (self.api.ContractError, self.api.CycleDriverError) as error:
+                return reported, self.stop(f"runtime review publication: {error}", "BLOCKED",
+                                           reported=reported, stop_reason="publication_unverified")
         if self.state.pending_recovery is not None:
             try:
                 current_receipt = self.api.recovery_evidence(

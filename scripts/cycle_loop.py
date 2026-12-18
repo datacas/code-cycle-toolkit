@@ -231,6 +231,11 @@ class StageLoop:
             clean, stopped = self.reusable_review()
             if stopped is not None:
                 return stopped
+        elif (self.start_from == "review" and self.code_host == "github" and not self.local_only
+              and hasattr(self.remote, "publish_review")):
+            clean, stopped = self.reusable_review()
+            if stopped is not None:
+                return stopped
         if clean is not None:
             role, verdict = clean[0], clean[1]
             self.report.verdict = verdict

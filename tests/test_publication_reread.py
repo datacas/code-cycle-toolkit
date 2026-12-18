@@ -25,7 +25,7 @@ import cycle_journal  # noqa: E402
 import run_cycle as rc  # noqa: E402
 import telemetry as tm  # noqa: E402
 import test_cycle_history as th  # noqa: E402
-from test_run_cycle import APPROVED, RunCycleTestCase, Scripted  # noqa: E402
+from test_run_cycle import APPROVED, RunCycleTestCase, Scripted, block  # noqa: E402
 
 REPO, REQUEST = th.REPO, th.REQUEST
 T = TypeVar("T")
@@ -444,6 +444,33 @@ class ReviewRereadTests(_RereadCases):
 
 class RereviewRereadTests(_RereadCases):
     stage = "rereview"
+
+
+class RuntimeReviewPublicationTests(RunCycleTestCase):
+    def test_interrupted_review_does_not_publish_and_relaunch_assigns_ids(self):
+        class Remote(th.FakeRemote):
+            def publish_review(self, repo_id, change_request_id, body):
+                self.items.append(th.comment(len(self.items) + 1, None, extra=body))
+
+        remote = Remote()
+        finding = dict(id="REV-001", title="A finding", path="src/code.py",
+                       description="Evidence", severity="low", status="open",
+                       blocks_approval=False)
+        fields = dict(change_request_id=REQUEST, head_sha=remote.head,
+                      reviewed_head_sha=remote.head, blocking_findings=[], findings=[finding])
+        options = dict(start_from="review", change_request_id=REQUEST,
+                       history_remote=remote, trusted_authors=("reviewer",))
+        interrupted = Scripted("claude", reviews=[block("BLOCKED", **fields)])
+        self.run_cycle(Scripted("codex"), interrupted, **options)
+        self.assertEqual([], remote.items)
+
+        completed = Scripted("claude", reviews=[block("APPROVED", **fields)])
+        report = self.run_cycle(Scripted("codex"), completed, **options)
+        self.assertEqual(rc.APPROVED_END, report.status, report.notes)
+        self.assertEqual(1, len(remote.items))
+        recovered = rc.recover_comment_history(remote.items, trusted_authors=("reviewer",))
+        self.assertEqual(["REV-001"], [item.id for item in recovered.findings])
+        self.assertIsNotNone(recovered.active_review)
 
 
 # The shared cases run through the two classes above, not on their own.

@@ -395,6 +395,13 @@ class ReviewGate:
                 and not any(finding.status == "open" and finding.blocks_approval
                             for finding in published.findings)
             )
+            if (latest is latest_review and hasattr(self.remote, "publish_review")
+                    and latest_review["status"] == "CHANGES_REQUESTED"
+                    and published.active_review == latest_review["attempt_id"]
+                    and self.api.receipt_provenance(latest_review) == self.api.RUNTIME_PROVENANCE):
+                self.recorder.review_reused = True
+                return (latest_review["stage"], latest_review["status"],
+                        latest_review["head_sha"], {latest_review["attempt_id"]}), None
             if clean_is_latest:
                 self.recorder.review_reused = True
                 self.report.note(

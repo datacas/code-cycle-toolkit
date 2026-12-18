@@ -420,6 +420,33 @@ Other tokens that never translate: the functional statuses (`APPROVED`, `REVIEW_
 
 ## Round-delta comment layout
 
+### Runtime-owned review publication
+
+For GitHub runtime dispatches, the reviewer returns structured candidates and
+verification evidence. The runtime publishes the review after the dispatch
+completes, its result and current PR head are validated, and required security
+work is accounted for. A permission stop, interruption or quota stop produces
+no completed review comment. An uncertain upload is reconciled by reading the
+PR before retrying.
+
+A version-1 `code-cycle-review` metadata block binds the published snapshot
+to its attempt and reviewed head, names the superseded attempt, and records
+the internal identity and path of each canonical finding ID. The runtime
+assigns new sequential `REV-xxx` IDs and validates a candidate's prior match
+using normalized title and path. An existing finding keeps its identity and
+its visible ID. Omitted findings retain their last state. A rereview must
+provide a reason to close a finding. Resolve receives the reconciled
+canonical finding list and must use its IDs when referring to earlier evidence.
+
+Legacy independent initial reviews with one matching attempt receipt can be
+reconciled when they concern the same request and reviewed head. Incomplete
+reviews reserve their historical IDs but do not enter the active findings.
+Distinct findings from completed reviews with conflicting original IDs are
+assigned unused canonical IDs, with a reference to the original comment in
+the recovery notes. A collision in an individual comment, an incompatible
+identity in a resolution or rereview, or an ambiguous match remains a stop.
+Original comments remain readable as evidence.
+
 Resolve, rereview, and initial-review comments show the latest run line and
 only the findings whose status, disposition, or evidence changed during that
 round. Each changed finding gets one concise visible line for its cause, fix,
