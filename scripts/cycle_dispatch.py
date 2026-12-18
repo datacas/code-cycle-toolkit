@@ -1116,7 +1116,7 @@ class StageDispatch:
         stopped = self.unfinished(outcome, reported, tampered)
         if stopped is not None:
             return reported, stopped
-        if runtime_review and reported.completes(role, self.ci_policy):
+        if runtime_review and change_request_id and reported.completes(role, self.ci_policy):
             try:
                 payload = reported.payload or {}
                 head = payload.get("head_sha")
