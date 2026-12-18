@@ -1073,7 +1073,10 @@ class StageDispatch:
             # A re-dispatch for a recovered verdict keeps the recovered attempt.
             self.state.review_attempts = (set(self.state.review_attempts) if not recover else set()) | (
                 {dispatched} if isinstance(dispatched, str) else set())
-        if (recover and not runtime_review and self.state.pending_recovery is None
+        # The #486 recovery stays for runtime-owned reviews (#565): a trusted
+        # receipt of this exact attempt is still the attempt's evidence, and
+        # without one the dispatch stops as before.
+        if (recover and self.state.pending_recovery is None
                 and tampered is None and reported.status is None
                 and result is not None and not result.asynchronous
                 and result.error_code in ({"unreadable_result", "no_error_report"} | (
@@ -1126,6 +1129,34 @@ class StageDispatch:
         stopped = self.unfinished(outcome, reported, tampered)
         if stopped is not None:
             return reported, stopped
+        # A review that verifies a recovered stage is judged against that
+        # recovery first, so a rejected verification publishes no review.
+        if self.state.pending_recovery is not None:
+            try:
+                current_receipt = self.api.recovery_evidence(
+                    self.repo_id, self.state.pending_recovery["stage"], self.state.pending_recovery["attempt_id"],
+                    change_request_id=self.state.pending_recovery["change_request_id"],
+                    cwd=self.cwd, trusted_authors=self.trusted_authors, awaiting_ci=self.parallel)
+            except self.api.CycleDriverError as error:
+                return reported, self.stop(f"recovered stage not completed: {error}", reported=reported)
+            claims = {item["id"] for item in self.state.pending_recovery.get("finding_outcomes", [])
+                      if item["status"] in {"resolved", "not_applicable"}}
+            payload = reported.payload or {}
+            verified = payload.get("verified_findings", [])
+            verified_statuses = self.api._finding_statuses({"verified_findings": verified}, "rereview")
+            verified_ids = {item["id"] for item in verified
+                            if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(verified, list) else set()
+            if (not reported.completes(role, self.ci_policy)
+                    or current_receipt != self.state.pending_recovery
+                    or payload.get("head_sha") != self.state.pending_recovery["head_sha"]
+                    or payload.get("reviewed_head_sha", payload.get("head_sha")) != self.state.pending_recovery["head_sha"]
+                    or self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30) != self.state.pending_recovery["head_sha"]
+                    or (claims and (verified_statuses is None or not claims.issubset(verified_ids)))
+                    or (reported.status in self.api.CLEAN_REVIEW_STATUSES and verified_statuses
+                        and any(verified_statuses.get(finding_id) == "open" for finding_id in claims))):
+                return reported, self.stop("recovered stage not completed: verifier did not confirm "
+                                      "the recovered head and every claimed finding", reported=reported)
+            self.state.pending_recovery = None
         if runtime_review and change_request_id and reported.completes(role, self.ci_policy):
             try:
                 payload = reported.payload or {}
@@ -1188,32 +1219,6 @@ class StageDispatch:
             except (self.api.ContractError, self.api.CycleDriverError) as error:
                 return reported, self.stop(f"runtime review publication: {error}", "BLOCKED",
                                            reported=reported, stop_reason="publication_unverified")
-        if self.state.pending_recovery is not None:
-            try:
-                current_receipt = self.api.recovery_evidence(
-                    self.repo_id, self.state.pending_recovery["stage"], self.state.pending_recovery["attempt_id"],
-                    change_request_id=self.state.pending_recovery["change_request_id"],
-                    cwd=self.cwd, trusted_authors=self.trusted_authors, awaiting_ci=self.parallel)
-            except self.api.CycleDriverError as error:
-                return reported, self.stop(f"recovered stage not completed: {error}", reported=reported)
-            claims = {item["id"] for item in self.state.pending_recovery.get("finding_outcomes", [])
-                      if item["status"] in {"resolved", "not_applicable"}}
-            payload = reported.payload or {}
-            verified = payload.get("verified_findings", [])
-            verified_statuses = self.api._finding_statuses({"verified_findings": verified}, "rereview")
-            verified_ids = {item["id"] for item in verified
-                            if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(verified, list) else set()
-            if (not reported.completes(role, self.ci_policy)
-                    or current_receipt != self.state.pending_recovery
-                    or payload.get("head_sha") != self.state.pending_recovery["head_sha"]
-                    or payload.get("reviewed_head_sha", payload.get("head_sha")) != self.state.pending_recovery["head_sha"]
-                    or self.api._git_line(self.cwd, ["rev-parse", "HEAD"], 30) != self.state.pending_recovery["head_sha"]
-                    or (claims and (verified_statuses is None or not claims.issubset(verified_ids)))
-                    or (reported.status in self.api.CLEAN_REVIEW_STATUSES and verified_statuses
-                        and any(verified_statuses.get(finding_id) == "open" for finding_id in claims))):
-                return reported, self.stop("recovered stage not completed: verifier did not confirm "
-                                      "the recovered head and every claimed finding", reported=reported)
-            self.state.pending_recovery = None
         # The dispatch and the work are different facts. This records what the
         # agent said it did; the row already says the call returned. The prose
         # beside it is not recorded: the store holds references and counts.
