@@ -1914,7 +1914,7 @@ def _inspection_python(words: list[str], policy: StagePolicy, cwd: str | None) -
             and _read_paths_allowed(read_paths, policy, cwd))
 
 
-_READ_SEPARATOR = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|([|;])""")
+_READ_SEPARATOR = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(&&|[|;])""")
 _BARE_PROGRAM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 
 
@@ -1933,9 +1933,7 @@ def _literal_read(command: str) -> ParsedCommand | None:
     return parsed
 
 
-def _inspection_shell(command: str, parsed: ParsedCommand, policy: StagePolicy,
-                      cwd: str | None, run) -> bool:
-    """Admit only literal reads joined by a pipe or semicolon."""
+def _literal_segments(command: str) -> list[ParsedCommand | None]:
     groups = []
     start = 0
     for token in _READ_SEPARATOR.finditer(command):
@@ -1943,7 +1941,13 @@ def _inspection_shell(command: str, parsed: ParsedCommand, policy: StagePolicy,
             groups.append(_literal_read(command[start:token.start()]))
             start = token.end()
     groups.append(_literal_read(command[start:]))
-    if groups != parsed.segments:
+    return groups
+
+
+def _inspection_shell(command: str, parsed: ParsedCommand, policy: StagePolicy,
+                      cwd: str | None, run) -> bool:
+    """Admit only literal reads joined by a pipe, semicolon or &&."""
+    if _literal_segments(command) != parsed.segments:
         return False
     for segment in parsed.segments:
         words = segment.words
@@ -4812,6 +4816,50 @@ def _shell_identity(parsed: ParsedCommand, policy: Any, cwd: str | None) -> str:
     return source
 
 
+def _evidence_operand(word: str, policy: Any, cwd: str | None) -> str | None:
+    """Normalize the random directory of an exact, runtime-declared file only."""
+    declared = getattr(policy, "evidence_paths", ())
+    if not getattr(policy, "repo", None) or not declared or not word or word.startswith("-"):
+        return None
+    path = Path(cwd or ".") / word
+    # Keep aliases and symlinks literal. In particular, declaring a file does
+    # not authorize a sibling, the containing directory or another dispatch.
+    literal = Path(os.path.abspath(path))
+    if literal != path.resolve() or str(literal) not in declared:
+        return None
+    parts = list(literal.parts)
+    if len(parts) < 3 or parts[-3] != "evidence" or not re.fullmatch(r"diff-[A-Za-z0-9_]+", parts[-2]):
+        return None
+    parts[-2] = "<DIFF>"
+    return str(Path(*parts))
+
+
+def _evidence_shell_identity(parsed: ParsedCommand, policy: Any, cwd: str | None) -> str | None:
+    """Normalize literal shell operands while retaining the complete shell source."""
+    source = parsed.shell_source or ""
+    if "<DIFF>" in source:
+        return None
+    # Only literal segments have unambiguous operand identities. Expansions,
+    # redirects and arbitrary shell programs retain their exact source.
+    if _literal_segments(source) != parsed.segments:
+        return None
+    operands: list[str] = []
+    for segment in parsed.segments:
+        for index, word in enumerate(segment.words):
+            if index and os.path.isabs(word) and segment.words[index - 1] not in {"-c", "-e", "--eval", "--execute"}:
+                if _evidence_operand(word, policy, cwd):
+                    operands.append(word)
+    for word in set(operands):
+        replacement = _evidence_operand(word, policy, cwd)
+        assert replacement is not None
+        # If the same string also occurs inside code or another argument, do
+        # not change that command's identity.
+        if source.count(word) != operands.count(word):
+            return None
+        source = source.replace(word, replacement)
+    return source if operands else None
+
+
 def configured_check_id(words: list[str], policy: Any) -> str | None:
     """The configured check this exact command is, if any (#398).
 
@@ -5117,8 +5165,10 @@ def operation(tool: str, tool_input: dict[str, Any], policy: Any, cwd: str | Non
         parsed = parse_command(command, policy.tmpdir)
         if parsed.shell_source is not None:
             sensitive = sensitive_operation(tool, tool_input, policy, cwd) if _include_sensitive else None
-            return {"version": 1, "role": policy.role if sensitive else consent_role(policy.role), "tool": tool,
-                    "pattern": {"words": ["<SHELL>", _shell_identity(parsed, policy, cwd)], "redirects": []},
+            evidence_source = _evidence_shell_identity(parsed, policy, cwd) if not sensitive else None
+            return {"version": 1, "role": policy.role if sensitive or evidence_source else consent_role(policy.role), "tool": tool,
+                    "pattern": {"words": ["<SHELL>", evidence_source or _shell_identity(parsed, policy, cwd)], "redirects": []},
+                    **({"evidence_repo": policy.repo} if evidence_source else {}),
                     **({"sensitive": sensitive} if sensitive else {}),
                     **({"guard_consent": True} if guard_consent_reason(tool, tool_input, policy, cwd) else {})}
         words = list(parsed.words)
@@ -5150,7 +5200,10 @@ def operation(tool: str, tool_input: dict[str, Any], policy: Any, cwd: str | Non
                             or "/" in word and _program(command_words[0]) != "gh"
                             or exists)
             inline_code = index > 0 and command_words[index - 1] in {"-c", "-e", "--eval", "--execute"}
-            if index and path_operand and not word.startswith("-") and not inline_code and _tmp_operand(candidate, policy.tmpdir):
+            evidence = _evidence_operand(word, policy, cwd) if index and path_operand and not inline_code else None
+            if evidence:
+                normalized.append({"evidence": evidence})
+            elif index and path_operand and not word.startswith("-") and not inline_code and _tmp_operand(candidate, policy.tmpdir):
                 normalized.append({"tmpdir": _tmp_relative(candidate, policy)})
             elif (index and path_operand and not word.startswith("-") and not inline_code
                   and inside_tool_results(word if word.startswith("~/") else candidate, policy)):
@@ -5200,7 +5253,10 @@ def operation(tool: str, tool_input: dict[str, Any], policy: Any, cwd: str | Non
         sensitive = sensitive_operation(tool, tool_input, policy, cwd) if _include_sensitive else None
         if sensitive:
             extra["sensitive"] = sensitive
-        return {"version": 1, "role": policy.role if sensitive else consent_role(policy.role), "tool": tool,
+        evidence_scoped = any(isinstance(word, dict) and "evidence" in word for word in normalized)
+        if evidence_scoped:
+            extra["evidence_repo"] = policy.repo
+        return {"version": 1, "role": policy.role if sensitive or evidence_scoped else consent_role(policy.role), "tool": tool,
                 "pattern": pattern, **extra}
     elif tool in FILE_EDIT_TOOLS:
         path = tool_input.get(FILE_EDIT_TOOLS[tool])
@@ -5219,6 +5275,8 @@ def same_operation(stored: Any, op: dict[str, Any]) -> bool:
     """Exact equality of the operation, whatever role it was decided in (#500)."""
     if not isinstance(stored, dict):
         return False
+    if stored.get("evidence_repo") or op.get("evidence_repo"):
+        return stored == op
     if stored.get("sensitive") or op.get("sensitive"):
         if stored.get("sensitive") != op.get("sensitive"):
             return False
@@ -5295,6 +5353,7 @@ def normalized_command(op: dict[str, Any]) -> str:
         if isinstance(word, dict):
             value = ("<TMPDIR>/" + word["tmpdir"] if "tmpdir" in word
                      else "<TOOL_RESULTS>/" + word["tool_results"] if "tool_results" in word
+                     else word["evidence"] if "evidence" in word
                      else "<CHECKOUT>/" + word["checkout"])
             prefix = word.get("env", word.get("option"))
             words.append((prefix + "=" if prefix else "") + value)

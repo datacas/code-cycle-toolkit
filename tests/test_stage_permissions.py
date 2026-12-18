@@ -143,6 +143,53 @@ class ParserTests(PolicyTestCase):
 
 
 class ReadOnlyShellTests(PolicyTestCase):
+    def test_issue_563_reported_reads_and_exact_evidence_boundary(self) -> None:
+        root = Path(self.directory.name)
+        checkout = root / "checkout"
+        checkout.mkdir()
+        evidence = root / "evidence" / "diff-current" / "accumulated.diff"
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text("diff --git a/a b/a\n", encoding="utf-8")
+        forms = (
+            "grep -n '^diff --git' {path}",
+            "printenv TMPDIR; wc -l {path}; git rev-parse HEAD",
+            'grep -n "^diff --git" {path}',
+            'grep -n "^diff --git" {path}',
+        )
+        for role in ("review", "rereview"):
+            for index, template in enumerate(forms):
+                # The incidents used a fresh diff directory on each dispatch.
+                path = evidence.parent.parent / f"diff-incident{index}" / evidence.name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("diff --git a/a b/a\n", encoding="utf-8")
+                policy = self.policy(role, evidence_paths=(str(path),))
+                command = template.format(path=path)
+                with self.subTest(role=role, incident=index + 1):
+                    self.assertTrue(sp.check(command, policy, cwd=str(checkout),
+                                             run=on_branch("issue-142")).allowed)
+                    policy_file = root / "policy.json"
+                    policy_file.write_text(policy.to_json(), encoding="utf-8")
+                    event = {"tool_name": "Bash", "tool_input": {"command": command},
+                             "cwd": str(checkout)}
+                    result = io.StringIO()
+                    self.assertEqual(0, sp.hook_main([str(policy_file)], io.StringIO(json.dumps(event)), result))
+                    self.assertEqual("", result.getvalue())
+            policy = self.policy(role, evidence_paths=(str(evidence),))
+            for command in (f"wc -l {evidence} && git rev-parse HEAD",
+                            f"grep needle {evidence}", f"sha256sum {evidence}",
+                            f"sed -n '1,2p' {evidence}", f"head {evidence}"):
+                with self.subTest(role=role, command=command):
+                    self.assertTrue(sp.check(command, policy, cwd=str(checkout),
+                                             run=on_branch("issue-142")).allowed)
+            for outside in (evidence.parent / "sibling.diff", evidence.parent,
+                            evidence.parent.parent / "diff-other" / evidence.name):
+                for read in ("grep needle", "wc -l", "sha256sum"):
+                    self.assertFalse(sp.check(f"{read} {outside}", policy, cwd=str(checkout)).allowed)
+            for command in (f"ls {evidence.parent}", f"wc -l {evidence} && git push origin main",
+                            f"wc -l {evidence} && grep needle /outside/file",
+                            f"wc -l {evidence} > {self.tmpdir / 'out'} && git status"):
+                self.assertFalse(sp.check(command, policy, cwd=str(checkout)).allowed)
+
     def test_review_stages_can_hash_only_runtime_supplied_evidence(self) -> None:
         evidence = Path(self.directory.name).parent / "runtime-evidence.diff"
         evidence.write_text("diff --git a/a b/a\n", encoding="utf-8")
