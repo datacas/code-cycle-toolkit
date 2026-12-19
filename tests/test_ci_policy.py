@@ -1227,6 +1227,105 @@ class ResumeTests(ParallelTestCase):
         self.assertEqual(1, len(self.dispatched("review")))
 
 
+class RuntimeReviewResumeTests(ParallelTestCase):
+    """Resume decisions with the runtime-owned publication path enabled."""
+
+    class Remote(FakeGitHub):
+        def publish_review(self, repo, number, body):
+            self.publish(body)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.github = self.Remote(clock=self.clock)
+        # A dispatched stage stops without publishing, so the test observes
+        # which stage was chosen without changing the prior review record.
+        stop = ("BLOCKED", {"publish": False})
+        self.stages(review=[stop], rereview=[stop], resolve=[stop])
+
+    def seed_review(self, status: str) -> None:
+        findings = []
+        if status == "CHANGES_REQUESTED":
+            findings = [{**FINDING, "title": "Leak", "path": "src/code.py",
+                         "description": "Evidence"}]
+        run = contract.RunLine("CCR-" + "a" * 32, "reviewer",
+                               contract.ModelSpec("openai", "model", None), "high")
+        _, body = contract.prepare_runtime_review(
+            contract.ReviewRecord(), {"findings": findings},
+            dict(schema=2, repo="owner/api", change_request_id="4", stage="review",
+                 attempt_id="attempt-earlier", head_sha=HEAD, status=status), run)
+        self.github.publish_review("owner/api", "4", body)
+
+    def resume(self, start_from="review", **kwargs):
+        return self.parallel(start_from=start_from, change_request_id="4", **kwargs)
+
+    def test_explicit_review_reuses_clean_runtime_review_under_parallel(self):
+        self.seed_review(AWAITING)
+        self.github.set_checks(HEAD, PASSED)
+
+        report = self.resume()
+
+        self.assertEqual(rc.APPROVED_END, report.status, report.explain())
+        self.assertEqual([], self.dispatched())
+        self.assertTrue(self.closing()["review_reused"])
+        self.assertEqual(1, len(self.github.items))
+
+    def test_explicit_review_reuses_active_changes_requested(self):
+        self.seed_review("CHANGES_REQUESTED")
+
+        report = self.resume()
+
+        self.assertEqual(["resolve"], [stage.role for stage in report.stages], report.explain())
+        self.assertTrue(self.closing()["review_reused"])
+        self.assertEqual(1, len(self.github.items))
+
+    def test_runtime_continuation_does_not_reuse_active_changes_requested(self):
+        self.seed_review("CHANGES_REQUESTED")
+
+        report = self.parallel(continue_work=True, published_change_request=lambda: "4")
+
+        self.assertEqual("no_progress", report.stop_reason, report.explain())
+        self.assertEqual([], self.dispatched("resolve"))
+        self.assertEqual([], self.dispatched("review"))
+        self.assertFalse(self.closing()["review_reused"])
+
+    def test_automatic_review_resume_keeps_no_progress_stop(self):
+        self.seed_review("CHANGES_REQUESTED")
+
+        report = self.resume(automatic_resume=True)
+
+        self.assertEqual("no_progress", report.stop_reason, report.explain())
+        self.assertEqual([], self.dispatched())
+        self.assertFalse(self.closing()["review_reused"])
+
+    def test_explicit_rereview_dispatches_when_changes_requested(self):
+        self.seed_review("CHANGES_REQUESTED")
+
+        report = self.resume(start_from="rereview")
+
+        self.assertEqual(["rereview"], [stage.role for stage in report.stages], report.explain())
+        self.assertFalse(self.closing()["review_reused"])
+
+    def test_explicit_review_dispatches_when_head_moves(self):
+        self.seed_review("CHANGES_REQUESTED")
+        self.github.head = FIX
+
+        report = self.resume()
+
+        self.assertEqual(["review"], [stage.role for stage in report.stages], report.explain())
+        self.assertFalse(self.closing()["review_reused"])
+
+    def test_explicit_review_dispatches_after_rejected_receipt(self):
+        self.seed_review(AWAITING)
+        self.github.publish(receipt("review", "attempt-rejected", AWAITING, HEAD).replace(
+            '"finding_outcomes": []', '"plan_revision": 5, "finding_outcomes": []'))
+
+        report = self.resume()
+
+        self.assertEqual(["review"], [stage.role for stage in report.stages], report.explain())
+        self.assertFalse(self.closing()["review_reused"])
+        self.assertIn("warning: rejected receipt", report.explain())
+
+
 class PollingOwnershipTests(ParallelTestCase):
     """One deterministic wait owns the checks; no stage and no model polls."""
 

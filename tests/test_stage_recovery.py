@@ -60,6 +60,11 @@ class StageRecoveryTests(RunCycleTestCase):
             " print(json.dumps({'data':{'repository':{'pullRequest':"
             "{'headRefOid':d['head'],'comments':{'totalCount':len(d['comments']),'nodes':[]}}}}}))\n"
             "elif a[0]=='api': print(json.dumps([d['comments']]))\n"
+            # The runtime publishes a completed review itself (#565).
+            "elif a[:2]==['pr','comment']:\n"
+            " d['comments'].append({'id':len(d['comments'])+1,'user':{'login':'trusted'},"
+            "'body':sys.stdin.read()})\n"
+            " json.dump(d,open(os.environ['RECOVERY_FIXTURE'],'w'))\n"
             "else: sys.exit(2)\n"
         )
         binary.chmod(0o755)
@@ -96,7 +101,9 @@ class StageRecoveryTests(RunCycleTestCase):
         kwargs.setdefault("ci_checks", Checks())
         kwargs.setdefault("change_bases", ("HEAD",))
         return self.run_cycle(worker_type("codex", coder), Worker("claude", reviewer or (
-            lambda task: block("APPROVED", head_sha=self.head, verified_findings=[]))),
+            lambda task: block("APPROVED", head_sha=self.head, reviewed_head_sha=self.head,
+                               change_request_id="4", findings=[], blocking_findings=[],
+                               verified_findings=[]))),
             cwd=str(self.checkout), code_host="github", trusted_authors=("trusted",), **kwargs)
 
     def test_completed_resolve_survives_refused_sandbox_preflight(self):

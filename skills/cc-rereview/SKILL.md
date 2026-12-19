@@ -310,6 +310,13 @@ Never emit it in both places.
 
 ## Structured review state
 
+When the runtime explicitly declares runtime-owned review publication, return
+the complete structured result in the response without publishing a review or
+receipt. Use the runtime's canonical IDs for verified findings and give a
+reason for each closure. Include title, path and description for each new
+candidate; the runtime assigns its permanent ID and publishes the completed
+review.
+
 Recover previous findings, stable IDs, and reviewed SHAs in this order:
 
 1. structured context injected by the orchestrator;

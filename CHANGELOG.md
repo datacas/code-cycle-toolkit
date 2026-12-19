@@ -173,6 +173,18 @@ All notable changes to this project are documented here. This project follows
 
 ### Fixed
 
+- **Interrupted reviews no longer restart finding IDs at `REV-001` (#565).**
+  On GitHub the runtime now publishes a dispatched review itself, after the
+  dispatch completes and its result is validated against the current head, so a
+  permission stop, quota stop or interruption leaves no completed review
+  comment. The runtime assigns each finding a persistent internal identity and
+  its visible `REV-xxx` ID: a later review keeps the ID of a finding it
+  matches, a new finding takes the next unused ID, and a finding a later
+  review omits stays open until a rereview closes it with a reason. Earlier
+  comment histories in which independent reviews reused an ID are reconciled
+  on read, idempotently, so `--from resolve` proceeds; a real ambiguity still
+  stops. `--from review` reuses a completed runtime review of the unchanged
+  head.
 - A declared Docker Compose check whose configuration cannot be resolved (a
   Compose file missing from the checkout, or an ignored `env_file` such as
   `.env` missing from a clean clone or worktree) is no longer refused as "outside

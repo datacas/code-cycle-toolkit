@@ -5,6 +5,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -668,6 +669,145 @@ class CommentHistoryRecoveryTests(unittest.TestCase):
             [contract.ProviderComment(self.reviewer, body) for body in bodies],
             trusted_authors={self.reviewer},
         )
+
+    def test_interrupted_and_repeated_reviews_reconcile_independent_ids(self) -> None:
+        import json
+
+        def review(number, status, titles):
+            findings = [
+                contract.Finding(f"REV-{i:03}", "low", "open", False, title)
+                for i, title in enumerate(titles, 1)
+            ]
+            receipt = dict(schema=2, repo="owner/repo", change_request_id="554",
+                           stage="review", attempt_id=f"attempt-{number}",
+                           head_sha="a" * 40, status=status,
+                           finding_outcomes=[dict(id=f.id, status=f.status) for f in findings])
+            return "\n".join([
+                f"#### [CCR-20261130-{number:03}] · reviewer · openai/model→? · high · schema:2",
+                *(contract.format_finding_header(f) for f in findings),
+                "<!-- code-cycle-stage " + json.dumps(receipt) + " -->",
+            ])
+
+        bodies = [
+            review(1, "BLOCKED", ["Adoption stage", "Interrupted only"]),
+            review(2, "REVIEW_PASSED_AWAITING_CI", ["Stale quota checkpoint"]),
+            review(3, "REVIEW_PASSED_AWAITING_CI", ["Adoption stage", "Missing test"]),
+            review(4, "REVIEW_PASSED_AWAITING_CI", ["Stale lock", "Adoption stage"]),
+        ]
+        recovered = self.recover(*bodies)
+        titles = {f.title: f.id for f in recovered.findings}
+        self.assertEqual(set(titles), {"Stale quota checkpoint", "Adoption stage",
+                                      "Missing test", "Stale lock"})
+        self.assertEqual(len(set(titles.values())), 4)
+        self.assertEqual(recovered.findings, self.recover(*bodies).findings)
+        self.assertTrue(all(f.status == "open" for f in recovered.findings))
+        self.assertEqual("attempt-4", recovered.active_review)
+        self.assertEqual(set(titles.values()), set(recovered.identities))
+        self.assertTrue({"REV-001", "REV-002"}.isdisjoint(titles.values()))
+
+    def test_runtime_snapshot_keeps_identity_and_unreported_open_findings(self):
+        run = contract.RunLine("CCR-" + "a" * 32, "reviewer",
+                               contract.ModelSpec("openai", "model", None), "high")
+
+        def candidate(title, local_id="REV-001"):
+            return dict(id=local_id, title=title, path="src/code.py", description="Evidence",
+                        status="open", severity="low", blocks_approval=False)
+
+        def publish(prior, attempt, candidates):
+            receipt = dict(schema=2, repo="owner/repo", change_request_id="1",
+                           stage="review", head_sha="a" * 40, attempt_id=attempt,
+                           status="REVIEW_PASSED_AWAITING_CI")
+            return contract.prepare_runtime_review(
+                prior, dict(findings=candidates), receipt, run)
+
+        _, first = publish(contract.ReviewRecord(), "first",
+                           [candidate("A"), candidate("B", "REV-002")])
+        prior = self.recover(first)
+        _, second = publish(prior, "second", [candidate("A"), candidate("C", "REV-002")])
+        final = self.recover(first, second, second)
+        self.assertEqual(["REV-001", "REV-002", "REV-003"], [f.id for f in final.findings])
+        self.assertEqual(["A", "B", "C"], [f.title for f in final.findings])
+        self.assertEqual(prior.identities["REV-001"], final.identities["REV-001"])
+        self.assertEqual("open", final.findings[1].status)
+        self.assertEqual("second", final.active_review)
+        with self.assertRaises(contract.FindingCollisionError):
+            publish(prior, "third", [{**candidate("C"), "matches_id": "REV-001"}])
+
+        # A same-title candidate in another file has a different identity.
+        _, third = publish(final, "third", [{**candidate("A"), "path": "src/other.py"}])
+        distinct = self.recover(first, second, third)
+        self.assertEqual("REV-004", distinct.findings[-1].id)
+        self.assertNotEqual(distinct.identities["REV-001"], distinct.identities["REV-004"])
+
+    def test_runtime_rereview_closes_only_with_a_reason_and_keeps_omitted_open(self):
+        run = contract.RunLine("CCR-" + "b" * 32, "reviewer",
+                               contract.ModelSpec("openai", "model", None), "high")
+
+        def receipt(stage, attempt):
+            return dict(schema=2, repo="owner/repo", change_request_id="1", stage=stage,
+                        head_sha="a" * 40, attempt_id=attempt,
+                        status="REVIEW_PASSED_AWAITING_CI")
+
+        candidates = [dict(id=f"REV-{number:03}", title=title, path="src/code.py",
+                           description="Evidence", status="open", severity="low",
+                           blocks_approval=False)
+                      for number, title in enumerate(("A", "B"), 1)]
+        _, first = contract.prepare_runtime_review(
+            contract.ReviewRecord(), dict(findings=candidates), receipt("review", "first"), run)
+        prior = self.recover(first)
+
+        def rereview(verified):
+            return contract.prepare_runtime_review(
+                prior, dict(new_findings=[], verified_findings=verified),
+                receipt("rereview", "second"), replace(run, id="CCR-" + "c" * 32))
+
+        with self.assertRaisesRegex(contract.ContractError, "requires a reason"):
+            rereview([dict(id="REV-001", status="resolved")])
+        with self.assertRaises(contract.FindingCollisionError):
+            rereview([dict(id="REV-009", status="resolved", reason="Fixed")])
+
+        normalized, second = rereview([dict(id="REV-001", status="resolved", reason="Fixed in abc")])
+        self.assertIn("Fixed in abc", second)
+        final = self.recover(first, second)
+        self.assertEqual({"REV-001": "resolved", "REV-002": "open"},
+                         {f.id: f.status for f in final.findings})
+        self.assertEqual(prior.identities, final.identities)
+        self.assertEqual({"REV-001": "resolved", "REV-002": "still_open"},
+                         {f["id"]: f["status"] for f in normalized["verified_findings"]})
+
+    def test_reconciliation_keeps_the_guard_for_real_ambiguities(self) -> None:
+        import json
+
+        def review(attempt, title, run_number, finding_id="REV-001"):
+            receipt = dict(schema=2, repo="owner/repo", change_request_id="554",
+                           stage="review", attempt_id=attempt, head_sha="a" * 40,
+                           status="REVIEW_PASSED_AWAITING_CI",
+                           finding_outcomes=[dict(id=finding_id, status="open")])
+            return "\n".join([
+                f"#### [CCR-20261130-{run_number:03}] · reviewer · openai/model→? · high · schema:2",
+                f"#### [{finding_id}] · low · open · - · blocks:no — {title}",
+                "<!-- code-cycle-stage " + json.dumps(receipt) + " -->",
+            ])
+
+        history = [review("attempt-1", "Stale quota checkpoint", 1),
+                   review("attempt-2", "Stale lock", 2)]
+        reconciled = self.recover(*history)
+        self.assertEqual(2, len(reconciled.findings))
+
+        # One attempt published two different reviews: nothing says which holds.
+        with self.assertRaisesRegex(contract.FindingCollisionError, "incompatible publications"):
+            self.recover(*history, review("attempt-2", "Another finding", 3))
+        # A comment that is not an attempt-bound independent review cannot
+        # rename a reconciled finding.
+        clash = next(f for f in reconciled.findings if f.title == "Stale quota checkpoint")
+        with self.assertRaisesRegex(contract.FindingCollisionError, clash.id):
+            self.recover(*history,
+                         f"#### [{clash.id}] · critical · resolved · - · blocks:no — README typo")
+        # A review bound to another change request is never folded in.
+        with self.assertRaisesRegex(contract.ContractError, "another change request"):
+            contract.recover_comment_history(
+                [contract.ProviderComment(self.reviewer, body) for body in history],
+                trusted_authors={self.reviewer}, scope=("owner/repo", "555"))
 
     def test_an_omitted_finding_survives_a_later_comment(self) -> None:
         record = self.recover(

@@ -227,6 +227,9 @@ class StagePolicy:
     sandbox_grant_role: str = ""
     credential_reads: tuple[str, ...] = ()
     credential_publishing: bool = False
+    #: The runtime owns the completed review record, while the reviewer retains
+    #: the provider read access it uses for review and verification.
+    runtime_review_publication: bool = False
     # Host-observed unavailable isolation: retain read/publication/edit guards,
     # but never allow project code execution without the required sandbox.
     static_only: bool = False
@@ -3167,6 +3170,9 @@ def _check_gh(args: list[str], policy: StagePolicy, *, cwd: str | None, run,
         if not word.startswith(("--repo=", "--hostname=")):
             bare.append(word)
         index += 1
+    if (policy.runtime_review_publication and policy.role in REVIEW_ROLES
+            and tuple(bare[:2]) in {("pr", "comment"), ("pr", "review")}):
+        raise PolicyError("the runtime publishes the completed review record")
     if bare[:1] == ["auth"]:
         # Authentication status without tokens is a read. Credential output
         # and mutations retain their guard even after exact consent (#456).

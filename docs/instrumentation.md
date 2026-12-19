@@ -141,6 +141,12 @@ make the observation disappear.
 
 ## Legacy compatibility
 
+Runtime-owned GitHub review comments include a `code-cycle-review` metadata
+block alongside the schema-2 stage receipt. It records the attempt, reviewed
+head, superseded attempt, and the internal identity and path of each finding.
+The [review cycle](review-cycle.md#runtime-owned-review-publication) defines
+assignment, completion and legacy reconciliation.
+
 A finding header with four tokens and no disposition predates this contract. It
 stays valid and reads as `-`. An open change request is never blocked for having
 started before the migration, and republishing such a finding in the five-token

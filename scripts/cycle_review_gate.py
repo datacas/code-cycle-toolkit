@@ -26,7 +26,8 @@ class ReviewGate:
             try:
                 comments = self.remote.comments(self.repo_id, receipt["change_request_id"])
                 published = self.api.recover_comment_history(
-                    comments, trusted_authors=self.trusted_authors)
+                    comments, trusted_authors=self.trusted_authors,
+                    scope=(self.repo_id, receipt["change_request_id"]))
                 if any(finding.status == "open" and finding.blocks_approval
                        for finding in published.findings):
                     problem = "published findings still block approval"
@@ -371,7 +372,8 @@ class ReviewGate:
                             receipt_comments, trusted_authors=self.trusted_authors)
                         if receipt["repo"] == self.repo_id
                         and receipt["change_request_id"] == number]
-            published = self.api.recover_comment_history(comments, trusted_authors=self.trusted_authors)
+            published = self.api.recover_comment_history(
+                comments, trusted_authors=self.trusted_authors, scope=(self.repo_id, number))
         except self.api.ContractError as error:
             self.report.note(f"  resume   no clean review reused: {self.api.readable(str(error), 200)}")
             return None, None
@@ -411,6 +413,14 @@ class ReviewGate:
                 )
                 return None, self.stop(reason, self.api.UNRESOLVED_END,
                                        stop_reason="no_progress")
+            if (self.start_from == "review" and not stop_on_repeat
+                    and latest is latest_review and hasattr(self.remote, "publish_review")
+                    and latest_review["status"] == "CHANGES_REQUESTED"
+                    and published.active_review == latest_review["attempt_id"]
+                    and self.api.receipt_provenance(latest_review) == self.api.RUNTIME_PROVENANCE):
+                self.recorder.review_reused = True
+                return (latest_review["stage"], latest_review["status"],
+                        latest_review["head_sha"], {latest_review["attempt_id"]}), None
         # A manual rereview is never reused for being clean and trusted; only
         # `manual_review` accepts one, on its own conditions.
         if (latest is None or latest["stage"] not in {"review", "rereview"}
@@ -527,7 +537,8 @@ class ReviewGate:
                 f"it requested changes ({latest['status']}). Resolve them with "
                 f"--from resolve --pr {number}, then rereview the new head")
         try:
-            published = self.api.recover_comment_history(comments, trusted_authors=self.trusted_authors)
+            published = self.api.recover_comment_history(
+                comments, trusted_authors=self.trusted_authors, scope=(self.repo_id, number))
         except self.api.ContractError as error:
             return rejected(f"the published review history cannot be read: "
                             f"{self.api.readable(str(error), 200)}")
