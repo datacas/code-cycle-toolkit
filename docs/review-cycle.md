@@ -248,7 +248,9 @@ the latest valid, trusted, completed review receipt. If it is the same head,
 record a `no_progress` stop naming the head and duplicate dispatch. A later
 resolution receipt permits the automatic rereview that verifies that
 resolution. An explicit `--from review` or `--from rereview` may review the
-same head.
+same head, unless its latest trusted receipt is a completed runtime review the
+relaunch can reuse, as [Resume while awaiting CI](#resume-while-awaiting-ci)
+describes.
 
 **Order under `parallel`:** complete and validate the review receipt first, then
 run the CI gate once for that reviewed SHA. A clean `APPROVED` or
@@ -298,7 +300,7 @@ SHAs; the event is attributed to the stage about to run.
 
 ### Resume while awaiting CI
 
-`run_cycle.py --from rereview --pr <n> --ci-policy parallel` reads the change request's trusted comments first. When the latest receipt is a clean `review` or `rereview` of the PR's current head and the published findings block nothing, no review is dispatched: the cycle only runs the gate. A moved head, a later receipt from another stage, a malformed receipt, or a blocking finding reviews the current head instead, and a change request whose state cannot be read stops as `BLOCKED`. `--from review` always runs a fresh initial review. A [manual rereview](#manual-rereview) receipt is never reused this way, however clean and trusted.
+`run_cycle.py --from rereview --pr <n> --ci-policy parallel` reads the change request's trusted comments first. When the latest receipt is a clean `review` or `rereview` of the PR's current head and the published findings block nothing, no review is dispatched: the cycle only runs the gate. A moved head, a later receipt from another stage, a malformed receipt, or a blocking finding reviews the current head instead, and a change request whose state cannot be read stops as `BLOCKED`. On GitHub, `--from review` reuses a completed review the same way (#565): a clean one under `parallel` goes to the gate, and a runtime-published `CHANGES_REQUESTED` that is still the active review of the current head continues at resolution. Reuse of `CHANGES_REQUESTED` applies only to explicit `--from review`. The automatic duplicate-dispatch check still records `no_progress` for that completed review, and explicit `--from rereview` dispatches a rereview. An interrupted review left no completed receipt, so its relaunch dispatches a fresh initial review, as does any other case, including a rejected receipt. A [manual rereview](#manual-rereview) receipt is never reused this way, however clean and trusted.
 
 ## Manual rereview
 
@@ -419,6 +421,38 @@ intact. Comments can still quote earlier run lines as part of their history.
 Other tokens that never translate: the functional statuses (`APPROVED`, `REVIEW_PASSED_AWAITING_CI`, `CHANGES_REQUESTED`, `RESOLVED`, `PARTIALLY_RESOLVED`, `BLOCKED`, `FAILED`, `READY_FOR_MANUAL_MERGE`, `HUMAN_INTERVENTION`), the CI gate results (`CI_PASSED`, `CI_FAILED`, …), and every JSON key.
 
 ## Round-delta comment layout
+
+### Runtime-owned review publication
+
+For GitHub runtime dispatches, the reviewer returns structured candidates and
+verification evidence. The runtime publishes the review after the dispatch
+completes, its result and current PR head are validated, and required security
+work is accounted for. A permission stop, interruption or quota stop produces
+no completed review comment. An uncertain upload is reconciled by reading the
+PR before retrying.
+
+The runtime owns the record only when [`review.trusted_authors`](#trusted-authors)
+names at least one login, because it could not trust its own comment
+otherwise. Without one, the reviewer publishes its comment as before and no
+identity is assigned by the runtime.
+
+A version-1 `code-cycle-review` metadata block binds the published snapshot
+to its attempt and reviewed head, names the superseded attempt, and records
+the internal identity and path of each canonical finding ID. The runtime
+assigns new sequential `REV-xxx` IDs and validates a candidate's prior match
+using normalized title and path. An existing finding keeps its identity and
+its visible ID. Omitted findings retain their last state. A rereview must
+provide a reason to close a finding. Resolve receives the reconciled
+canonical finding list and must use its IDs when referring to earlier evidence.
+
+Legacy independent initial reviews with one matching attempt receipt can be
+reconciled when they concern the same request and reviewed head. Incomplete
+reviews reserve their historical IDs but do not enter the active findings.
+Distinct findings from completed reviews with conflicting original IDs are
+assigned unused canonical IDs, with a reference to the original comment in
+the recovery notes. A collision in an individual comment, an incompatible
+identity in a resolution or rereview, or an ambiguous match remains a stop.
+Original comments remain readable as evidence.
 
 Resolve, rereview, and initial-review comments show the latest run line and
 only the findings whose status, disposition, or evidence changed during that

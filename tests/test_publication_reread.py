@@ -8,11 +8,13 @@ called absent, and a read failure is never read as an absence.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import sqlite3
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -25,7 +27,7 @@ import cycle_journal  # noqa: E402
 import run_cycle as rc  # noqa: E402
 import telemetry as tm  # noqa: E402
 import test_cycle_history as th  # noqa: E402
-from test_run_cycle import APPROVED, RunCycleTestCase, Scripted  # noqa: E402
+from test_run_cycle import APPROVED, RunCycleTestCase, Scripted, block  # noqa: E402
 
 REPO, REQUEST = th.REPO, th.REQUEST
 T = TypeVar("T")
@@ -444,6 +446,83 @@ class ReviewRereadTests(_RereadCases):
 
 class RereviewRereadTests(_RereadCases):
     stage = "rereview"
+
+
+class RuntimeReviewPublicationTests(RunCycleTestCase):
+    class Remote(th.FakeRemote):
+        def publish_review(self, repo_id, change_request_id, body):
+            self.items.append(replace(th.comment(len(self.items) + 1, None), body=body))
+
+    def test_interrupted_review_does_not_publish_and_relaunch_assigns_ids(self):
+        remote = self.Remote()
+        finding = dict(id="REV-001", title="A finding", path="src/code.py",
+                       description="Evidence", severity="low", status="open",
+                       blocks_approval=False)
+        fields = dict(change_request_id=REQUEST, head_sha=remote.head,
+                      reviewed_head_sha=remote.head, blocking_findings=[], findings=[finding])
+        options = dict(start_from="review", change_request_id=REQUEST,
+                       history_remote=remote, trusted_authors=("reviewer",))
+        interrupted = Scripted("claude", reviews=[block("BLOCKED", **fields)])
+        self.run_cycle(Scripted("codex"), interrupted, **options)
+        self.assertEqual([], remote.items)
+
+        completed = Scripted("claude", reviews=[block("APPROVED", **fields)])
+        report = self.run_cycle(Scripted("codex"), completed, **options)
+        self.assertEqual(rc.APPROVED_END, report.status, report.notes)
+        self.assertEqual(1, len(remote.items))
+        recovered = rc.recover_comment_history(remote.items, trusted_authors=("reviewer",))
+        self.assertEqual(["REV-001"], [item.id for item in recovered.findings])
+        self.assertIsNotNone(recovered.active_review)
+
+    def test_uncertain_runtime_post_is_confirmed_without_a_duplicate(self):
+        class UncertainRemote(self.Remote):
+            def publish_review(self, repo_id, change_request_id, body):
+                super().publish_review(repo_id, change_request_id, body)
+                raise rc.CycleDriverError("POST response lost")
+
+        remote = UncertainRemote()
+        result = block("APPROVED", change_request_id=REQUEST, head_sha=remote.head,
+                       reviewed_head_sha=remote.head, blocking_findings=[], findings=[])
+        report = self.run_cycle(Scripted("codex"), Scripted("claude", reviews=[result]),
+                                start_from="review", change_request_id=REQUEST,
+                                history_remote=remote, trusted_authors=("reviewer",))
+        self.assertEqual(rc.APPROVED_END, report.status, report.notes)
+        self.assertEqual(1, len(remote.items))
+
+    def test_explicit_resolve_receives_canonical_four_review_history(self):
+        remote = self.Remote()
+        for number, (title, status) in enumerate([
+                ("Adoption stage", "BLOCKED"),
+                ("Stale quota checkpoint", "REVIEW_PASSED_AWAITING_CI"),
+                ("Adoption stage", "REVIEW_PASSED_AWAITING_CI"),
+                ("Stale lock", "REVIEW_PASSED_AWAITING_CI")], 1):
+            receipt = dict(schema=2, repo=REPO, change_request_id=REQUEST,
+                           stage="review", head_sha=remote.head,
+                           attempt_id=f"attempt-{number}", status=status,
+                           finding_outcomes=[dict(id="REV-001", status="open")])
+            body = "\n".join([
+                f"#### [CCR-20261130-{number:03}] · reviewer · openai/model→? · high · schema:2",
+                f"#### [REV-001] · low · open · - · blocks:no — {title}",
+                "<!-- code-cycle-stage " + json.dumps(receipt) + " -->",
+            ])
+            remote.items.append(th.comment(number, None, extra=body))
+
+        class Resolver(Scripted):
+            def spoken(self, task):
+                self.prompt = task
+                return block("BLOCKED")
+
+        resolver = Resolver("codex")
+        # Stop only from the deliberately blocked fixture resolver, after it
+        # has received all three completed findings with canonical IDs.
+        self.run_cycle(resolver, Scripted("claude"), start_from="resolve",
+                       change_request_id=REQUEST, history_remote=remote,
+                       trusted_authors=("reviewer",))
+        self.assertIn("Runtime-reconciled finding history", resolver.prompt)
+        for title in ("Stale quota checkpoint", "Adoption stage", "Stale lock"):
+            self.assertIn(title, resolver.prompt)
+        for finding_id in ("REV-002", "REV-003", "REV-004"):
+            self.assertIn(finding_id, resolver.prompt)
 
 
 # The shared cases run through the two classes above, not on their own.

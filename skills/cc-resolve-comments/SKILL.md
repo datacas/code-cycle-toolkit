@@ -324,6 +324,12 @@ Never emit it in both places.
 
 ## Structured review state
 
+When the runtime supplies reconciled finding history, use its canonical IDs
+for the resolution. A superseded legacy comment may use the same original ID
+for a different finding; follow the supplied reconciliation notes to locate
+the original evidence. Preserve canonical IDs and frozen dispositions in the
+resolution result and comment.
+
 Recover findings, stable IDs, and prior SHAs in this order:
 
 1. structured context injected by the orchestrator;

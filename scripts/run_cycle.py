@@ -2430,6 +2430,17 @@ class GitHubHistoryRemote:
                  since: str | None = None) -> list[ProviderComment]:
         return read_change_request_comments(repo_id, change_request_id, self.cwd, since=since)
 
+    def publish_review(self, repo_id: str, change_request_id: str, body: str) -> None:
+        """Publish the runtime-owned record. The caller reconciles uncertain writes."""
+        try:
+            result = subprocess.run(
+                ["gh", "pr", "comment", change_request_id, "--repo", repo_id, "--body-file", "-"],
+                input=body, cwd=self.cwd, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise CycleDriverError(f"review publication uncertain: {type(error).__name__}") from error
+        if result.returncode:
+            raise CycleDriverError(f"review publication uncertain: gh exited {result.returncode}")
+
 
 class ReaderRemote:
     """A comment reader without a freshness check: every sync rebuilds."""
