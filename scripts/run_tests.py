@@ -36,12 +36,13 @@ def _ids(suite) -> list[str]:
     return found
 
 
-def units(patterns: list[str], chunk: int) -> list[tuple[str, list[str]]]:
+def units(patterns: list[str], chunk: int, modules: list[str] | None = None) -> list[tuple[str, list[str]]]:
     """(label, unittest arguments) for every module, split above `chunk` tests."""
     sys.path.insert(0, str(TESTS))
     sys.path.insert(0, str(ROOT / "scripts"))
-    modules = sorted(path.stem for path in TESTS.glob("test*.py")
-                     if not patterns or any(pattern in path.stem for pattern in patterns))
+    if modules is None:
+        modules = sorted(path.stem for path in TESTS.glob("test*.py")
+                         if not patterns or any(pattern in path.stem for pattern in patterns))
     result: list[tuple[str, list[str]]] = []
     for module in modules:
         ids = _ids(unittest.defaultTestLoader.loadTestsFromName(module))
@@ -74,13 +75,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=10, help="slowest units to list (default: 10)")
     parser.add_argument("patterns", nargs="*", help="only modules whose name contains one of these")
     options = parser.parse_args(argv)
-    started = time.monotonic()
     planned = units(options.patterns, max(1, options.chunk))
     if not planned:
         print(f"error: no test module matches {' '.join(options.patterns)}", file=sys.stderr)
         return 2
+    return run_units(planned, options.jobs, options.warn_seconds, options.top)
+
+
+def run_units(planned: list[tuple[str, list[str]]], jobs: int, warn_seconds: float = 120.0,
+              top: int = 10) -> int:
+    """Run planned units `jobs` at a time, print the report; 0 when all pass."""
+    started = time.monotonic()
     results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, options.jobs)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         futures = [pool.submit(run, label, arguments) for label, arguments in planned]
         for future in concurrent.futures.as_completed(futures):
             results.append(future.result())
@@ -89,12 +96,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"===== {label} failed =====\n{output}", file=sys.stderr)
     total = sum(result[2] for result in results)
     print(f"{len(planned)} units, {total} tests, {time.monotonic() - started:.1f}s wall, "
-          f"{options.jobs} jobs")
-    for label, _code, ran, elapsed, _output in sorted(results, key=lambda r: -r[3])[:options.top]:
+          f"{jobs} jobs")
+    for label, _code, ran, elapsed, _output in sorted(results, key=lambda r: -r[3])[:top]:
         print(f"  {elapsed:7.1f}s  {ran:4d} tests  {label}")
-    slow = [result for result in results if result[3] > options.warn_seconds]
+    slow = [result for result in results if result[3] > warn_seconds]
     for label, _code, _ran, elapsed, _output in slow:
-        print(f"warning: {label} took {elapsed:.1f}s, above {options.warn_seconds:.0f}s", file=sys.stderr)
+        print(f"warning: {label} took {elapsed:.1f}s, above {warn_seconds:.0f}s", file=sys.stderr)
     if failed:
         print(f"FAILED: {', '.join(sorted(result[0] for result in failed))}", file=sys.stderr)
         return 1

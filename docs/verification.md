@@ -23,8 +23,8 @@ warns about every unit slower than `--warn-seconds` (default 120), so a single
 module cannot silently dominate the suite again. Pass module-name fragments to
 run only matching modules, for example `python3 scripts/run_tests.py consent`.
 It is the repository's configured `test` check. The serial form,
-`python3 -m unittest discover -s tests`, runs the same tests; the CI keeps its
-Linux job and Windows shards.
+`python3 -m unittest discover -s tests`, runs the same tests. The CI's Linux job runs `scripts/run_tests.py`, and each
+Windows shard runs its assigned modules in parallel the same way.
 
 The permission decision memoizes path resolution for one decision
 (`stage_permissions.resolution_scope`); the hook and every public check open a
