@@ -19,7 +19,10 @@ def persist_plan(plan: ExecutionPlan, store: CycleHistoryStore, *, cycle_id: str
                  change_request_id: str | None = None, provenance: str = "observed",
                  stop_reason: str | None = None) -> tuple[ExecutionPlan, dict[str, Any]]:
     """Append a revision through the same privacy-safe store for every transport."""
-    plan = replace(plan, revision=plan.revision + 1)
+    # A resumed run may restore an older revision than the newest one stored
+    # for the same plan (#644); continue after the newest, never reuse one.
+    stored = store.latest_revision(plan.repository, plan.plan_id)
+    plan = replace(plan, revision=max(plan.revision, stored or 0) + 1)
     plan.validate()
     receipt = store.save_plan(plan, cycle_id=cycle_id,
         change_request_id=change_request_id, provenance=provenance, stop_reason=stop_reason)
