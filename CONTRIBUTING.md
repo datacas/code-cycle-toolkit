@@ -8,8 +8,12 @@ one is available to them.
 
 ```bash
 python3 scripts/validate-package.py
-python3 -m unittest discover -s tests -v
+python3 scripts/run_tests.py
 ```
+
+`scripts/run_tests.py` runs the test modules in parallel and reports the
+slowest ones; `python3 -m unittest discover -s tests -v` runs the same tests
+serially. See [docs/verification.md](docs/verification.md).
 
 It must pass before a pull request is opened. CI runs it on Linux and Windows,
 plus a real installation of every skill into every host layout. On Windows, use

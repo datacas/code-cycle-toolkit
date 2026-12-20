@@ -108,7 +108,7 @@ jobs:
         if: ${{ steps.classify.outputs.mode != 'fast' }}
         run: |
           python3 scripts/validate-package.py
-          python3 -m unittest discover -s tests -v
+          python3 scripts/run_tests.py
 
       - name: Set up Node.js for skills CLI discovery
         if: ${{ steps.classify.outputs.mode != 'fast' }}

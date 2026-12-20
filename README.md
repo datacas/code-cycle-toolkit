@@ -233,7 +233,7 @@ Run the validator and tests before opening a pull request:
 
 ```bash
 python3 scripts/validate-package.py
-python3 -m unittest discover -s tests
+python3 scripts/run_tests.py
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the skill-authoring rules, including how the duplicated sections are kept in sync. Security reports go through [SECURITY.md](SECURITY.md). Changes are recorded in [CHANGELOG.md](CHANGELOG.md). Released under the [MIT License](LICENSE).
