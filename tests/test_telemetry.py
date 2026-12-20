@@ -97,6 +97,15 @@ class StorageTests(TelemetryTestCase):
         self.store.record_stage("repo", "t1", "implement", security_gate_half="deterministic")
         self.assertEqual("deterministic", self.store.rows()[0]["payload"]["security_gate_half"])
 
+    def test_runtime_owned_verification_stage_can_be_recorded(self) -> None:
+        self.store.record_stage(
+            "repo", "t1", "review", profile="runtime", status="IMPLEMENTED"
+        )
+
+        row = self.store.rows("repo")[0]
+        self.assertEqual("runtime", row["profile"])
+        self.assertEqual("IMPLEMENTED", row["status"])
+
 
     def test_local_resolution_stop_reasons_are_recordable(self) -> None:
         reasons = (
