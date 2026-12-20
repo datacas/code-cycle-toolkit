@@ -16,6 +16,9 @@ import run_tests
 
 
 class ValidateWorkflowTests(unittest.TestCase):
+    def test_parallel_runner_skips_modules_without_tests(self) -> None:
+        self.assertEqual([], run_tests.units(["test_support"], 100))
+
     def test_parallel_runner_splits_large_modules_without_losing_tests(self) -> None:
         whole = run_tests.units(["test_consent_variants"], 1000)
         self.assertEqual([("test_consent_variants", ["test_consent_variants"])], whole)

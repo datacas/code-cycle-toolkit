@@ -46,6 +46,10 @@ def units(patterns: list[str], chunk: int, modules: list[str] | None = None) -> 
     result: list[tuple[str, list[str]]] = []
     for module in modules:
         ids = _ids(unittest.defaultTestLoader.loadTestsFromName(module))
+        if not ids:
+            # A helper such as test_support defines no tests; unittest 3.12+
+            # exits 5 ("NO TESTS RAN") for it, which is not a failure.
+            continue
         if len(ids) <= chunk:
             result.append((module, [module]))
             continue

@@ -1,7 +1,6 @@
 """#439: reusable consent at the storage, parser and hook boundaries."""
 from __future__ import annotations
 
-import contextlib
 import functools
 import io
 import json
@@ -12,12 +11,12 @@ import sys
 import tempfile
 import time
 import unittest
-import types
 import warnings
 from unittest.mock import patch
 from dataclasses import replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grants
 import stage_permissions as sp
 import command_permissions as cp
@@ -47,28 +46,9 @@ def hook_outcome(stdout: str) -> str:
 
 
 class ConsentVariantsTests(unittest.TestCase):
-    #: Real hook subprocesses per test; the rest call the hook in-process (#635).
-    REAL_HOOK_CALLS = 2
-
-    def setUp(self):
-        # No fixture here moves the guarded credential stores, so their
-        # resolution is shared by a test's decisions (#635). Every other path
-        # is still resolved afresh for each decision, as in production.
-        stores = patch.object(sp, "guarded_store_parts", functools.lru_cache(maxsize=None)(sp.guarded_store_parts))
-        stores.start()
-        self.addCleanup(stores.stop)
-
     def hook(self, path, event):
-        """Run the stage hook on one event, as a process for the first calls of a test."""
-        spawned = getattr(self, "_hook_processes", 0)
-        if spawned < self.REAL_HOOK_CALLS:
-            self._hook_processes = spawned + 1
-            return subprocess.run([sys.executable, str(Path(sp.__file__)), "hook", str(path)],
-                                  input=json.dumps(event), capture_output=True, text=True, timeout=30)
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            code = sp.hook_main([str(path)], stdin=io.StringIO(json.dumps(event)), stdout=stdout)
-        return types.SimpleNamespace(returncode=code, stdout=stdout.getvalue(), stderr=stderr.getvalue())
+        """The stage hook's answer; a real process once per outcome kind (#635)."""
+        return hook_runner.answer(self, sp, path, event, lambda result: hook_outcome(result.stdout))
 
     def approved(self, policy, command, regex=None, executor="claude", store=None, cwd=None):
         # These regressions model pre-#457 generic grants. New sensitive
@@ -461,10 +441,12 @@ class ConsentVariantsTests(unittest.TestCase):
     def test_rev007_deep_globstar_fails_closed_quickly(self):
         policy = sp.StagePolicy("resolve")
         command = "cat /" + "**/" * 990 + "x"
-        started = time.monotonic()
+        # CPU time, not wall time: the suite runs modules in parallel, and a
+        # loaded host must not turn a bounded check into a failure (#635).
+        started = time.process_time()
         self.assertIsNone(unconsented_reason("Bash", {"command": command}, policy, None))
         cp.refused_operation([command], policy, grants.ConsentBroker("owner/repo", platform="linux"), "claude")
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.process_time() - started, 10)
 
     @posix_shell
     def test_rev007_glob_characters_in_working_directory_are_literal(self):
