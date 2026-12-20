@@ -42,11 +42,18 @@ accept an unexecuted claim. Answer on resume with
 `--verification-answer verification:<digest>=accept` or, when offered,
 `=outside`, using the key printed in the decision. The question and answer live
 in the journal, bound to the check definition, HEAD, cause and relevant
-conditions (time limit, command policy and permissions). No plan field is added.
+conditions (time limit, the configured command policy and the granted permission
+scopes). Commands restored from earlier runs and the time a permission was
+granted are history, not conditions, so the same check on the same HEAD keeps
+one key across resumes. An answer whose key no longer matches is reported in
+the stop message beside the current key, never silently dropped. No plan field
+is added.
 An unanswered decision keeps unchanged resumes stopped before dispatch; an
 accepted decision is reused without repeating the question or the check. A
 changed HEAD or check invalidates the answer. Changed conditions allow one
-verification retry before another stop.
+verification retry before another stop for a check a stage runs; a check the
+runtime owns (`runtime/runtime`, such as `configured-test`) is asked again
+instead, because no profile can route it.
 
 After acceptance, independent stages continue and a valid review on the same
 HEAD is reused. The current HEAD still reaches the normal CI gate. Failed CI

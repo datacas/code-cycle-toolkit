@@ -265,7 +265,7 @@ FIELD_SPECS: dict[str, tuple[str, frozenset | None]] = {
     })),
     "profile": ("token", frozenset({
         "cheap_tool", "auxiliary_tool", "coordinator", "cheap_coder", "deep_coder", "reviewer",
-        "senior_reviewer", "security",
+        "senior_reviewer", "security", "runtime",
     })),
     "executor": ("token", frozenset({"codex", "claude", "orca"})),
     "provider": ("token", frozenset({"openai", "anthropic"})),

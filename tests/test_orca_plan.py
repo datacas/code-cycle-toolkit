@@ -114,6 +114,17 @@ class OrcaPlanTests(unittest.TestCase):
             moved = reconcile_plan(record, (), head=NEXT)
             self.assertEqual(moved.head_sha, NEXT)
 
+    def test_a_restored_older_revision_continues_after_the_newest(self):
+        # #644: a resumed run restoring an older revision than the newest
+        # stored one must not reuse a stored (plan_id, revision).
+        with tempfile.TemporaryDirectory() as directory:
+            store = CycleHistoryStore(Telemetry(Path(directory) / "db.sqlite").path)
+            first, _ = persist_plan(sample("full"), store, cycle_id="cycle")
+            newest, _ = persist_plan(first, store, cycle_id="cycle")
+            resumed, receipt = persist_plan(first, store, cycle_id="cycle")
+            self.assertEqual(resumed.revision, newest.revision + 1)
+            self.assertEqual(receipt["revision"], resumed.revision)
+
     def test_authoritative_outcome_requires_all_bindings(self):
         plan = sample()
         context = ex.OrcaDispatchContext("coordinator", "run", "task", execution_plan=plan, stage="implement")
