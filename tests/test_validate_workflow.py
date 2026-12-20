@@ -12,9 +12,23 @@ WORKFLOW = ROOT / ".github" / "workflows" / "validate.yml"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from run_windows_test_shard import validate_assignments
+import run_tests
 
 
 class ValidateWorkflowTests(unittest.TestCase):
+    def test_parallel_runner_skips_modules_without_tests(self) -> None:
+        self.assertEqual([], run_tests.units(["test_support"], 100))
+
+    def test_parallel_runner_splits_large_modules_without_losing_tests(self) -> None:
+        whole = run_tests.units(["test_consent_variants"], 1000)
+        self.assertEqual([("test_consent_variants", ["test_consent_variants"])], whole)
+        split = run_tests.units(["test_consent_variants"], 30)
+        self.assertGreater(len(split), 1)
+        ids = [test for _label, arguments in split for test in arguments]
+        self.assertEqual(len(ids), len(set(ids)))
+        loaded = run_tests._ids(unittest.defaultTestLoader.loadTestsFromName("test_consent_variants"))
+        self.assertEqual(sorted(loaded), sorted(ids))
+
     def test_release_workflow_head_sha_checkout_requires_successful_push(self) -> None:
         # Read as text: PyYAML is an optional dependency of the toolkit.
         text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")

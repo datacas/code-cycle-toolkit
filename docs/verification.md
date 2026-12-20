@@ -11,6 +11,25 @@ The toolkit counts something as verified only after it has run it. This page exp
 5. **A pass that couldn't run isn't a passed check.** A missing delegated skill is reported as a degraded pass.
 6. **Compacted output isn't evidence.** A stage judges the whole diff and cites uncompacted output. When it can't obtain either, the affected part is unverified. See [Complete evidence](#complete-evidence).
 
+## Running the toolkit's own suite
+
+`python3 scripts/run_tests.py` runs the full suite in parallel: one Python
+process per test module, `--jobs` at a time (default: the CPU count). A module
+with more than `--chunk` tests (default 100) is split into chunks of test IDs,
+so `test_run_cycle` runs as several units. Each unit is its own interpreter,
+so modules share no global state; tests keep their own temporary directories.
+The report prints the test count, the wall time and the slowest units, and
+warns about every unit slower than `--warn-seconds` (default 120), so a single
+module cannot silently dominate the suite again. Pass module-name fragments to
+run only matching modules, for example `python3 scripts/run_tests.py consent`.
+It is the repository's configured `test` check. The serial form,
+`python3 -m unittest discover -s tests`, runs the same tests. The CI's Linux job runs `scripts/run_tests.py`, and each
+Windows shard runs its assigned modules in parallel the same way.
+
+The permission decision memoizes path resolution for one decision
+(`stage_permissions.resolution_scope`); the hook and every public check open a
+fresh scope, so no answer outlives the decision that computed it.
+
 ## Running the suite across agent hosts
 
 Tests that exercise worktree selection or executor dispatch clear inherited

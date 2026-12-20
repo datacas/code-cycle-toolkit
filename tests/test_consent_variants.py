@@ -1,6 +1,7 @@
 """#439: reusable consent at the storage, parser and hook boundaries."""
 from __future__ import annotations
 
+import functools
 import io
 import json
 import os
@@ -15,9 +16,11 @@ from unittest.mock import patch
 from dataclasses import replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import grants
 import stage_permissions as sp
 import command_permissions as cp
+import hook_runner
 
 #: These cases model bash on POSIX paths: they run bash, create symlinks, or
 #: embed `~`, `/`-rooted and host paths in shell source, where a Windows path's
@@ -31,7 +34,22 @@ def unconsented_reason(tool, data, policy, cwd):
             or (sp.sensitive_operation(tool, data, policy, cwd, resolve=False) or {}).get("warning"))
 
 
+def hook_outcome(stdout: str) -> str:
+    """The kind of a hook answer: allowed, or the reason it denied."""
+    if not stdout:
+        return "allow"
+    try:
+        reason = json.loads(stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    except (ValueError, KeyError, TypeError):
+        return stdout
+    return "credential" if "credential" in reason else "deny"
+
+
 class ConsentVariantsTests(unittest.TestCase):
+    def hook(self, path, event):
+        """The stage hook's answer; a real process once per outcome kind (#635)."""
+        return hook_runner.answer(self, sp, path, event, lambda result: hook_outcome(result.stdout))
+
     def approved(self, policy, command, regex=None, executor="claude", store=None, cwd=None):
         # These regressions model pre-#457 generic grants. New sensitive
         # approvals carry explicit scope metadata and have their own real
@@ -423,10 +441,12 @@ class ConsentVariantsTests(unittest.TestCase):
     def test_rev007_deep_globstar_fails_closed_quickly(self):
         policy = sp.StagePolicy("resolve")
         command = "cat /" + "**/" * 990 + "x"
-        started = time.monotonic()
+        # CPU time, not wall time: the suite runs modules in parallel, and a
+        # loaded host must not turn a bounded check into a failure (#635).
+        started = time.process_time()
         self.assertIsNone(unconsented_reason("Bash", {"command": command}, policy, None))
         cp.refused_operation([command], policy, grants.ConsentBroker("owner/repo", platform="linux"), "claude")
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.process_time() - started, 10)
 
     @posix_shell
     def test_rev007_glob_characters_in_working_directory_are_literal(self):
@@ -929,9 +949,7 @@ class ConsentVariantsTests(unittest.TestCase):
                                 # consent for the continuation-form positives.
                                 policy, _ = self.approved(sp.StagePolicy(role), command, cwd=root)
                             path.write_text(policy.to_json(), encoding="utf-8")
-                            completed = subprocess.run([sys.executable, str(Path(sp.__file__)), "hook", str(path)],
-                                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": root}),
-                                capture_output=True, text=True)
+                            completed = self.hook(path, {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": root})
                             self.assertEqual(0, completed.returncode, completed.stderr)
                             self.assertEqual(allowed, completed.stdout == "", completed.stdout)
                             if not allowed:
@@ -1047,9 +1065,7 @@ class ConsentVariantsTests(unittest.TestCase):
                                 # Exact grants also cover newline-bearing forms.
                                 policy, _ = self.approved(sp.StagePolicy(role), command, cwd=root)
                             path.write_text(policy.to_json(), encoding='utf-8')
-                            completed = subprocess.run([sys.executable, str(Path(sp.__file__)), 'hook', str(path)],
-                                input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': root}),
-                                capture_output=True, text=True, timeout=10)
+                            completed = self.hook(path, {'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': root})
                             self.assertEqual(0, completed.returncode, completed.stderr)
                             self.assertEqual(allowed, completed.stdout == '', completed.stdout)
                             if not allowed:
@@ -1134,9 +1150,7 @@ class ConsentVariantsTests(unittest.TestCase):
                             if allowed:
                                 policy, _ = self.approved(sp.StagePolicy(role), body, cwd=root)
                             path.write_text(policy.to_json(), encoding='utf-8')
-                            completed = subprocess.run([sys.executable, str(Path(sp.__file__)), 'hook', str(path)],
-                                input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': body}, 'cwd': root}),
-                                capture_output=True, text=True, timeout=10)
+                            completed = self.hook(path, {'tool_name': 'Bash', 'tool_input': {'command': body}, 'cwd': root})
                             self.assertEqual(0, completed.returncode, completed.stderr)
                             self.assertEqual(allowed, completed.stdout == '', completed.stdout)
                             if not allowed:

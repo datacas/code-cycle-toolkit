@@ -227,7 +227,7 @@ credential deny rule or sandbox boundary.
 
 | Role | Verification without a new question |
 |---|---|
-| `implement`, `resolve`, `review`, `rereview`, `verify` | Configured exact test and configured verification prefixes; here `python3 -m unittest discover -s tests`, `python3 scripts/validate-package.py`, `python3 -m unittest` (including `tests.<module>`), and `basedpyright` |
+| `implement`, `resolve`, `review`, `rereview`, `verify` | Configured exact test and configured verification prefixes; here `python3 scripts/run_tests.py`, `python3 scripts/validate-package.py`, `python3 -m unittest` (including `tests.<module>`), and `basedpyright` |
 | `issue_review`, `security`, `bootstrap`, `coordinate` | Inspection only; no project test execution is added |
 
 The current dispatch's `$TMPDIR` files may be read by native `Read`, including

@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import argparse
 import collections
-import importlib
 import json
+import os
 import sys
-import unittest
 from pathlib import Path
 from typing import Any
 
@@ -65,14 +64,11 @@ def run_shard(shard_name: str, shards: dict[str, list[str]]) -> bool:
             f"{', '.join(shards)}"
         )
 
-    sys.path.insert(0, str(TESTS_DIR))
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-    for module_name in modules:
-        suite.addTests(loader.loadTestsFromModule(importlib.import_module(module_name)))
+    # Each module runs in its own process, several at a time (#635).
+    import run_tests
 
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return result.wasSuccessful()
+    planned = run_tests.units([], 100, modules)
+    return run_tests.run_units(planned, os.cpu_count() or 2) == 0
 
 
 def main() -> int:
