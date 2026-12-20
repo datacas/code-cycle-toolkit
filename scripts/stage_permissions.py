@@ -6081,10 +6081,14 @@ def credential_reason(words, policy, cwd: str | None, *, dotglob: bool = False,
     return cache[key]
 
 
+def guarded_store_parts(stores: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """Each guarded store as written and as resolved, in path parts."""
+    return [candidate.parts for store in stores
+            for candidate in (Path(os.path.expanduser(store)), _resolved(Path(os.path.expanduser(store))))]
+
+
 def _credential_reason(words, policy, cwd: str | None, dotglob: bool, nocaseglob: bool) -> str | None:
-    stores = [candidate.parts
-              for store in _guarded_stores(policy)
-              for candidate in (Path(os.path.expanduser(store)), _resolved(Path(os.path.expanduser(store))))]
+    stores = guarded_store_parts(tuple(_guarded_stores(policy)))
     base = Path(os.path.abspath(cwd or "."))
     real_base = _resolved(Path(cwd or "."))
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import os
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import grants
 import stage_permissions as sp
 import command_permissions as cp
+import hook_runner
 
 #: These cases model bash on POSIX paths: they run bash, create symlinks, or
 #: embed `~`, `/`-rooted and host paths in shell source, where a Windows path's
@@ -33,16 +35,28 @@ def unconsented_reason(tool, data, policy, cwd):
             or (sp.sensitive_operation(tool, data, policy, cwd, resolve=False) or {}).get("warning"))
 
 
+def hook_outcome(stdout: str) -> str:
+    """The kind of a hook answer: allowed, or the reason it denied."""
+    if not stdout:
+        return "allow"
+    try:
+        reason = json.loads(stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    except (ValueError, KeyError, TypeError):
+        return stdout
+    return "credential" if "credential" in reason else "deny"
+
+
 class ConsentVariantsTests(unittest.TestCase):
     #: Real hook subprocesses per test; the rest call the hook in-process (#635).
     REAL_HOOK_CALLS = 2
 
     def setUp(self):
-        # A test's fixtures do not move the guarded stores, so one resolution
-        # memo serves all of its decisions instead of one per decision (#635).
-        scope = sp.resolution_scope()
-        scope.__enter__()
-        self.addCleanup(scope.__exit__, None, None, None)
+        # No fixture here moves the guarded credential stores, so their
+        # resolution is shared by a test's decisions (#635). Every other path
+        # is still resolved afresh for each decision, as in production.
+        stores = patch.object(sp, "guarded_store_parts", functools.lru_cache(maxsize=None)(sp.guarded_store_parts))
+        stores.start()
+        self.addCleanup(stores.stop)
 
     def hook(self, path, event):
         """Run the stage hook on one event, as a process for the first calls of a test."""

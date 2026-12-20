@@ -76,6 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     options = parser.parse_args(argv)
     started = time.monotonic()
     planned = units(options.patterns, max(1, options.chunk))
+    if not planned:
+        print(f"error: no test module matches {' '.join(options.patterns)}", file=sys.stderr)
+        return 2
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, options.jobs)) as pool:
         futures = [pool.submit(run, label, arguments) for label, arguments in planned]

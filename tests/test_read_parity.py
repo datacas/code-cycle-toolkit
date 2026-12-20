@@ -17,6 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import stage_permissions as sp
+import hook_runner
 
 
 READ_ROLES = ("implement", "resolve", "review", "rereview", "issue_review",
@@ -706,10 +707,8 @@ class ReadParityTests(unittest.TestCase):
                                 decision = sp.check(command, policy, cwd=str(root))
                                 self.assertFalse(decision.allowed)
                                 self.assertNotEqual("validation_error", decision.rule)
-                                result = subprocess.run([sys.executable, sp.__file__, "hook", str(path)],
-                                    cwd=root, capture_output=True, text=True, timeout=30,
-                                    input=json.dumps({"tool_name": "Bash", "cwd": str(root),
-                                                      "tool_input": {"command": command}}))
+                                result = hook_runner.answer(self, sp, path, {"tool_name": "Bash", "cwd": str(root),
+                                                      "tool_input": {"command": command}}, role, cwd=root)
                                 self.assertEqual(0, result.returncode, result.stderr)
                                 output = json.loads(result.stdout)["hookSpecificOutput"]
                                 self.assertEqual("deny", output["permissionDecision"])
@@ -743,10 +742,8 @@ class ReadParityTests(unittest.TestCase):
                             decision = sp.check(wrapper + command, policy, cwd=str(root))
                             self.assertFalse(decision.allowed)
                             self.assertNotEqual("validation_error", decision.rule)
-                            result = subprocess.run([sys.executable, sp.__file__, "hook", str(path)],
-                                cwd=root, capture_output=True, text=True, timeout=30,
-                                input=json.dumps({"tool_name": "Bash", "cwd": str(root),
-                                                  "tool_input": {"command": wrapper + command}}))
+                            result = hook_runner.answer(self, sp, path, {"tool_name": "Bash", "cwd": str(root),
+                                                  "tool_input": {"command": wrapper + command}}, role, cwd=root)
                             self.assertEqual(0, result.returncode, result.stderr)
                             output = json.loads(result.stdout)["hookSpecificOutput"]
                             self.assertEqual("deny", output["permissionDecision"])
@@ -805,10 +802,8 @@ class ReadParityTests(unittest.TestCase):
                                 wrapper + command, pattern.replace(":*", " *")))
                             # The broad opening is not an authorization. Invoke
                             # the real CLI hook, without executing the payload.
-                            result = subprocess.run([sys.executable, sp.__file__, "hook", str(path)],
-                                cwd=root, capture_output=True, text=True, timeout=30,
-                                input=json.dumps({"tool_name": "Bash", "cwd": str(root),
-                                                  "tool_input": {"command": wrapper + command}}))
+                            result = hook_runner.answer(self, sp, path, {"tool_name": "Bash", "cwd": str(root),
+                                                  "tool_input": {"command": wrapper + command}}, role, cwd=root)
                             self.assertEqual(0, result.returncode, result.stderr)
                             output = json.loads(result.stdout)["hookSpecificOutput"]
                             self.assertEqual("deny", output["permissionDecision"])
