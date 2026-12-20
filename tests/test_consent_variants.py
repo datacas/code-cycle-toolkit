@@ -1,6 +1,7 @@
 """#439: reusable consent at the storage, parser and hook boundaries."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import types
 import warnings
 from unittest.mock import patch
 from dataclasses import replace
@@ -32,6 +34,28 @@ def unconsented_reason(tool, data, policy, cwd):
 
 
 class ConsentVariantsTests(unittest.TestCase):
+    #: Real hook subprocesses per test; the rest call the hook in-process (#635).
+    REAL_HOOK_CALLS = 2
+
+    def setUp(self):
+        # A test's fixtures do not move the guarded stores, so one resolution
+        # memo serves all of its decisions instead of one per decision (#635).
+        scope = sp.resolution_scope()
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
+
+    def hook(self, path, event):
+        """Run the stage hook on one event, as a process for the first calls of a test."""
+        spawned = getattr(self, "_hook_processes", 0)
+        if spawned < self.REAL_HOOK_CALLS:
+            self._hook_processes = spawned + 1
+            return subprocess.run([sys.executable, str(Path(sp.__file__)), "hook", str(path)],
+                                  input=json.dumps(event), capture_output=True, text=True, timeout=30)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = sp.hook_main([str(path)], stdin=io.StringIO(json.dumps(event)), stdout=stdout)
+        return types.SimpleNamespace(returncode=code, stdout=stdout.getvalue(), stderr=stderr.getvalue())
+
     def approved(self, policy, command, regex=None, executor="claude", store=None, cwd=None):
         # These regressions model pre-#457 generic grants. New sensitive
         # approvals carry explicit scope metadata and have their own real
@@ -929,9 +953,7 @@ class ConsentVariantsTests(unittest.TestCase):
                                 # consent for the continuation-form positives.
                                 policy, _ = self.approved(sp.StagePolicy(role), command, cwd=root)
                             path.write_text(policy.to_json(), encoding="utf-8")
-                            completed = subprocess.run([sys.executable, str(Path(sp.__file__)), "hook", str(path)],
-                                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": root}),
-                                capture_output=True, text=True)
+                            completed = self.hook(path, {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": root})
                             self.assertEqual(0, completed.returncode, completed.stderr)
                             self.assertEqual(allowed, completed.stdout == "", completed.stdout)
                             if not allowed:
@@ -1047,9 +1069,7 @@ class ConsentVariantsTests(unittest.TestCase):
                                 # Exact grants also cover newline-bearing forms.
                                 policy, _ = self.approved(sp.StagePolicy(role), command, cwd=root)
                             path.write_text(policy.to_json(), encoding='utf-8')
-                            completed = subprocess.run([sys.executable, str(Path(sp.__file__)), 'hook', str(path)],
-                                input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': root}),
-                                capture_output=True, text=True, timeout=10)
+                            completed = self.hook(path, {'tool_name': 'Bash', 'tool_input': {'command': command}, 'cwd': root})
                             self.assertEqual(0, completed.returncode, completed.stderr)
                             self.assertEqual(allowed, completed.stdout == '', completed.stdout)
                             if not allowed:
@@ -1134,9 +1154,7 @@ class ConsentVariantsTests(unittest.TestCase):
                             if allowed:
                                 policy, _ = self.approved(sp.StagePolicy(role), body, cwd=root)
                             path.write_text(policy.to_json(), encoding='utf-8')
-                            completed = subprocess.run([sys.executable, str(Path(sp.__file__)), 'hook', str(path)],
-                                input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': body}, 'cwd': root}),
-                                capture_output=True, text=True, timeout=10)
+                            completed = self.hook(path, {'tool_name': 'Bash', 'tool_input': {'command': body}, 'cwd': root})
                             self.assertEqual(0, completed.returncode, completed.stderr)
                             self.assertEqual(allowed, completed.stdout == '', completed.stdout)
                             if not allowed:

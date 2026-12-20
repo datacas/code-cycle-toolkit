@@ -35,6 +35,8 @@ directory outside the agent's workspace and temporary directory.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import functools
 import ast
 import hashlib
 import fnmatch
@@ -52,6 +54,43 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+#: One decision's memo of resolved paths (#635). A command is judged against a
+#: filesystem assumed stable for that decision; each public entry point opens
+#: a fresh scope, so no answer outlives the decision that computed it.
+_RESOLVED: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar("_RESOLVED", default=None)
+
+
+@contextlib.contextmanager
+def resolution_scope():
+    """Memoize `Path.resolve` until the outermost scope ends."""
+    if _RESOLVED.get() is not None:
+        yield
+        return
+    token = _RESOLVED.set({})
+    try:
+        yield
+    finally:
+        _RESOLVED.reset(token)
+
+
+def _scoped(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with resolution_scope():
+            return function(*args, **kwargs)
+    return wrapper
+
+
+def _resolved(path: Path) -> Path:
+    cache = _RESOLVED.get()
+    if cache is None:
+        return path.resolve()
+    key = str(path)
+    if key not in cache:
+        cache[key] = path.resolve()
+    return cache[key]
+
 
 WRITING_ROLES = frozenset({"implement", "resolve"})
 REVIEW_ROLES = frozenset({"review", "rereview"})
@@ -1362,6 +1401,7 @@ _WORKING_BRANCH_PUSH_OPTIONS = frozenset({
     "--no-verify", "--verify", "--dry-run", "--atomic"})
 
 
+@_scoped
 def sensitive_operation(tool: str, data: dict[str, Any], policy: Any,
                         cwd: str | None, *, resolve: bool = True, run=None,
                         _parsed: ParsedCommand | None = None,
@@ -2015,6 +2055,7 @@ def _ordinary_read_words(words: list[str]) -> bool:
     return False
 
 
+@_scoped
 def check(command: str, policy: StagePolicy, *, cwd: str | None = None,
           run=subprocess.run) -> Decision:
     """Decide whether this stage may run `command`. Never raises."""
@@ -5531,7 +5572,7 @@ def _could_name_credential(word: str, policy: Any, dotglob: bool, nocaseglob: bo
     nocaseglob = nocaseglob or _environment_nocaseglob()
     stores = [candidate.parts
               for store in _guarded_stores(policy)
-              for candidate in (Path(os.path.expanduser(store)), Path(os.path.expanduser(store)).resolve())]
+              for candidate in (Path(os.path.expanduser(store)), _resolved(Path(os.path.expanduser(store))))]
     if not stores:
         return False
     for value in _operand_values(word):
@@ -5824,6 +5865,7 @@ def guard_consent_reason(tool: str, tool_input: dict[str, Any], policy: Any,
     return None
 
 
+@_scoped
 def protected_reason(tool: str, tool_input: dict[str, Any], policy: Any, cwd: str | None,
                      *, _parsed: ParsedCommand | None = None, _dotglob: bool = False,
                      _nocaseglob: bool = False, _credential_only: bool = False) -> str | None:
@@ -6029,11 +6071,22 @@ def credential_reason(words, policy, cwd: str | None, *, dotglob: bool = False,
                       nocaseglob: bool = False) -> str | None:
     dotglob = dotglob or _environment_dotglob()
     nocaseglob = nocaseglob or _environment_nocaseglob()
+    cache = _RESOLVED.get()
+    if cache is None:
+        return _credential_reason(words, policy, cwd, dotglob, nocaseglob)
+    # One decision asks about the same words many times (#635).
+    key = ("credential_reason", tuple(words), tuple(_guarded_stores(policy)), cwd, dotglob, nocaseglob)
+    if key not in cache:
+        cache[key] = _credential_reason(words, policy, cwd, dotglob, nocaseglob)
+    return cache[key]
+
+
+def _credential_reason(words, policy, cwd: str | None, dotglob: bool, nocaseglob: bool) -> str | None:
     stores = [candidate.parts
               for store in _guarded_stores(policy)
-              for candidate in (Path(os.path.expanduser(store)), Path(os.path.expanduser(store)).resolve())]
+              for candidate in (Path(os.path.expanduser(store)), _resolved(Path(os.path.expanduser(store))))]
     base = Path(os.path.abspath(cwd or "."))
-    real_base = Path(cwd or ".").resolve()
+    real_base = _resolved(Path(cwd or "."))
 
     def literal(parts: tuple[str, ...], prefix: tuple[str, ...]) -> tuple[str, ...]:
         # The working directory is a real path: its glob characters are literal.
@@ -6060,8 +6113,8 @@ def credential_reason(words, policy, cwd: str | None, *, dotglob: bool = False,
             kept = base.parts[:max(1, len(base.parts) - ups)]
             # Retain both spellings: a glob cannot resolve a symlink in a filename.
             spellings = [lexical if operand.is_absolute() else literal(lexical, kept),
-                         path.resolve().parts if operand.is_absolute()
-                         else literal((real_base / operand).resolve().parts, real_base.parts)]
+                         _resolved(path).parts if operand.is_absolute()
+                         else literal(_resolved(real_base / operand).parts, real_base.parts)]
             expanded = [index for index, part in enumerate(own)
                         if any(char in part for char in "{}*?[") or _has_extglob(part)]
             if expanded:
