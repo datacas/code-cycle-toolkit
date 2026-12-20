@@ -595,6 +595,7 @@ class CycleRecorder:
         writes = workspace_policy in {
             WorkspacePolicy.WORKSPACE_WRITE, WorkspacePolicy.DISPOSABLE,
         }
+        runtime_review_publication = dispatch_kwargs.pop("runtime_review_publication", False)
         publishes = contract.publishes and not self.local_only
         publication_permissions = (
             contract.publication_permissions if publishes else ()
@@ -602,7 +603,13 @@ class CycleRecorder:
         self._enforce_contract(role, dispatch_kwargs, writes=writes, publishes=publishes,
                                publication_permissions=publication_permissions,
                                workspace_policy=workspace_policy)
-        task = (f"{task}\n\n{publication_policy(role, publication_permissions)}"
+        # Provider read credentials and network access currently use the same
+        # transport capability as publication. Keep the existing review read
+        # access; the runtime owns the completed review's publication.
+        publication_note = (publication_policy(role, ())
+                            if runtime_review_publication and role in {"review", "rereview"}
+                            else publication_policy(role, publication_permissions))
+        task = (f"{task}\n\n{publication_note}"
                 f"\n\n{ENVIRONMENT_RECOVERY_GUIDANCE}")
         resolve_effort = effort_override or self.resolve_effort
         stage_signals: dict[str, object] = {}

@@ -1792,7 +1792,7 @@ class PublicationCompletionTests(RunCycleTestCase):
                     reviewer = Talker("claude", block("BLOCKED"))
                     report = self.run_cycle(implementer, reviewer, code_host="github", cwd=str(checkout))
                     self.assertEqual("IMPLEMENTED", report.stage_details[0].status, report.explain())
-                    self.assertTrue(reviewer.dispatched)
+                    self.assertTrue(reviewer.dispatched, report.explain())
                     self.assertEqual("7", observed.call_args_list[0].args[1])
 
     def test_exited_resolver_commit_is_attributed_for_resume(self):
