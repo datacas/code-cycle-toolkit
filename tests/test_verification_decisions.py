@@ -267,6 +267,47 @@ class VerificationDecisionsTests(unittest.TestCase):
         self.assertEqual(resumed.verification_decision(self.head), "stopped")
         self.assertFalse(resumed.verification_retry)
 
+    def test_decision_key_is_stable_when_only_history_changes(self):
+        # #644: restored journal bindings and consent timestamps are history,
+        # not conditions; the same check, head and policy keep one key.
+        first = self.session()
+        first.allowed_test_command, first.allowed_verify_commands = "python3 -m unittest", ()
+        first.consent_scopes = {"network: github": "2026-12-20T10:00:00Z"}
+        first.verification_decision(self.head)
+        key = first.report.verification_questions[0]["id"]
+        later = self.session(answers={key: "accept"})
+        later.allowed_test_command, later.allowed_verify_commands = "python3 -m unittest", ()
+        later.consent_scopes = {"network: github": "2026-12-20T16:00:00Z"}
+        later.authorized_bindings = lambda: (self.check.command, "python3 -m unittest tests.extra")
+        self.assertIsNone(later.verification_decision(self.head))
+        self.assertEqual(later.report.pending_verification[0]["decision"], "accept")
+        self.assertEqual(later.report.pending_verification[0]["decision_key"], key)
+
+    def test_stale_answer_is_reported_with_the_current_key(self):
+        self.session().verification_decision(self.head)
+        session = self.session(timeout=1200, answers={"verification:stale": "accept"})
+        self.assertEqual(session.verification_decision(self.head), "stopped")
+        message = session.stop.call_args.args[0]
+        self.assertIn("verification:stale no longer matches", message)
+        self.assertIn(session.report.verification_questions[0]["id"], message)
+
+    def test_runtime_owned_check_is_asked_again_never_routed(self):
+        # #644: a retry of a runtime-owned check would dispatch a verify stage
+        # frozen to runtime/runtime, which no profile can route.
+        check = Check("configured-test", "python3 -m unittest", "runtime", "runtime", "project", True, ("AC-1",))
+        plan = VerificationPlan(self.plan.criteria, (check,)).record(
+            CheckResult(check.id, self.head, "unverified", cause="omitted"))
+        self.session(plan).verification_decision(self.head)
+        session = self.session(plan, timeout=1200)
+        session.verification_resume = True
+        self.assertEqual(session.verification_decision(self.head), "stopped")
+        self.assertFalse(session.verification_retry)
+        key = session.report.verification_questions[0]["id"]
+        accepted = self.session(plan, timeout=1200, answers={key: "accept"})
+        accepted.verification_resume = True
+        self.assertIsNone(accepted.verification_decision(self.head))
+        self.assertEqual(accepted.report.pending_verification[0]["decision"], "accept")
+
     def test_outside_option_is_unavailable_and_never_executes(self):
         session = self.session()
         session.verification_decision(self.head)

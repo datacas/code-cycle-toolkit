@@ -371,6 +371,14 @@ class CycleHistoryStore:
             connection.commit()
         return {"plan_id": plan.plan_id, "revision": plan.revision, "digest": digest}
 
+    def latest_revision(self, repo_id: str, plan_id: str) -> int | None:
+        """The newest stored revision of one plan, or None when none is stored."""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT MAX(revision) FROM cycle_execution_plans WHERE repo_id=? AND plan_id=?",
+                (repo_id, plan_id)).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
+
     def latest_plan(self, repo_id: str, task_id: str, change_request_id: str | None, *,
                     require_verification: bool = False) -> dict[str, Any] | None:
         with closing(self._connect()) as connection:

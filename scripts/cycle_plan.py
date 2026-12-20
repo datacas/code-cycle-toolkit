@@ -301,6 +301,21 @@ class PlanRuntime:
                 commands.append(command)
         return tuple(dict.fromkeys(commands))
 
+    def verification_conditions(self: Any) -> dict[str, Any]:
+        """The execution conditions a verification answer is bound to (#644).
+
+        Only today's configured policy counts: commands the journal restored
+        from earlier runs, and when a consent was decided, are history and
+        would change the decision key on every resume without changing what
+        the check may run.
+        """
+        commands = sorted(set(filter(None, (getattr(self, "allowed_test_command", None),
+                                            *(getattr(self, "allowed_verify_commands", None) or ())))))
+        consents = self.consent_scopes
+        return {"timeout": self.timeout, "commands": commands,
+                "choices": self.user_tool_choices,
+                "consents": sorted(consents) if consents is not None else None}
+
     def plan_receipt_matches(self: Any, record) -> bool:
         trusted = self.api.trusted_logins(self.trusted_authors)
         if not trusted or not self.state.change_request_id:
@@ -508,8 +523,7 @@ class PlanRuntime:
                 from cycle_history import plan_projection
                 projected = plan_projection(replace(self.execution_plan, verification=plan))
                 stored = projected["plan"]["verification"]
-                conditions = {"timeout": self.timeout, "commands": self.authorized_bindings(),
-                              "choices": self.user_tool_choices, "consents": self.consent_scopes}
+                conditions = self.verification_conditions()
                 accepted = []
                 for check in plan.checks:
                     if not check.required:
@@ -560,8 +574,7 @@ class PlanRuntime:
                       if item["id"] == check.id and item["head_sha"] == head]
             cause_key = causes[-1] if causes else "omitted"
             identity = next(item for item in stored["checks"] if item["id"] == check.id)
-            conditions = {"timeout": self.timeout, "commands": self.authorized_bindings(),
-                          "choices": self.user_tool_choices, "consents": self.consent_scopes}
+            conditions = self.verification_conditions()
             digest = hashlib.sha256(json.dumps({"check": identity, "head": head,
                 "cause": cause_key, "conditions": conditions}, sort_keys=True, default=str).encode()).hexdigest()
             key = "verification:" + digest
@@ -569,7 +582,8 @@ class PlanRuntime:
             previous = [row for row in rows if row.get("component") == "verification"
                         and row.get("correlation", {}).get("head_sha") == head
                         and row.get("correlation", {}).get("check") == check.id]
-            if self.verification_resume and previous and not matching:
+            runtime_owned = (check.executor, check.profile) == ("runtime", "runtime")
+            if self.verification_resume and previous and not matching and not runtime_owned:
                 self.verification_retry = True
                 self.journal.record("decision_answered", component="verification", decision_key=key,
                     status="retry", command=check.command, reason=cause,
@@ -620,9 +634,12 @@ class PlanRuntime:
                 "options": options,
                 "recommended": "Accept as not_verified", "blocks": [check.id]}]
             answers = ("KEY=accept or KEY=outside" if outside_available else "KEY=accept")
+            stale = sorted(given for given in self.verification_answers if given != key)
+            stale_note = (f"the answer for {', '.join(stale)} no longer matches this check's "
+                          "conditions and was not applied; " if stale else "")
             return self.stop(
                 f"Required check {check.id} remains not_verified on {head} because {cause}; "
-                  f"decision {key} is pending. "
+                  f"{stale_note}decision {key} is pending. "
                   f"Answer with --verification-answer {answers}; unchanged resumes stay stopped.",
                 stop_reason="verification_unverified")
         return None
