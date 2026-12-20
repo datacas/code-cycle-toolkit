@@ -28,7 +28,7 @@ Guides are listed in reading order. Each one has one main topic and links to the
 
 | Document | Contents |
 |---|---|
-| [CodeCycleToolkit 2.0 roadmap](ROADMAP_V2.md) | Approved strategy, execution modes, decisions, issue dependencies and milestones; planned capabilities are not implementation claims |
+| [CodeCycleToolkit 2.0 roadmap](ROADMAP_V2.md) | Approved strategy, execution modes, decisions, issue dependencies and milestones; planned capabilities are not implementation claims. The pull request that works on or closes an issue updates that issue's roadmap entries, so no issue needs a second pull request only for the roadmap |
 | [Role workspace policy](role-workspace-policy.md) | The write permission each dispatched role has, and which executors can enforce it |
 | [Recovery checkpoints](recovery-checkpoints.md) | How an interrupted or quota-stopped writing stage keeps its exact worktree: capture, integrity, secrets, retention, writer lock, adoption and the operator commands |
 | [Host permissions](host-permissions.md) | The agent capability parity rule, each stage's closed command table, how Claude and Codex enforce it, their limits, and the opt-in global set |
