@@ -90,7 +90,8 @@
     "windows-1": [
       "test_run_cycle",
       "test_credential_read_guidance",
-      "test_capability_parity_audit"
+      "test_capability_parity_audit",
+      "test_roadmap_in_pull_request"
     ],
     "windows-2": [
       "test_behavioral",

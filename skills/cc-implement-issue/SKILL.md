@@ -332,6 +332,12 @@ for this run only.
 6. Implement the planned units in the fix shape the diagnosis chose. Preserve
    existing behavior outside the issue's scope and add regression coverage when
    the change fixes a defect or changes a contract.
+   When the repository keeps a roadmap that lists its work items (for example
+   `docs/ROADMAP_V2.md`, as its `AGENTS.md` states), update the work item's
+   entries in the same change request: its row in the milestone table and every
+   other section that lists it, for the state, milestone, priority or scope the
+   change settles. Never leave that update to a separate roadmap change request
+   for the same work item. A repository without such a roadmap needs no step.
 7. Run the narrowest relevant tests for each unit first, then the repository's
    required verification when its prerequisites are available; `cc-verify`
    performs that pass. Record the commands and results for each unit. Keep the
