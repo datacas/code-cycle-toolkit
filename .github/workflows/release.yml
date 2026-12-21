@@ -1,17 +1,14 @@
 name: Release
 
 # Publishes a GitHub release when a merge to main carries a version that has
-# no tag yet. It runs only after "Validate package" succeeded for that same
-# push, so a release never points at a commit CI did not pass.
+# no tag yet. Merges are gated by the required pull-request validation checks.
 #
 # To release: bump "version" in both plugin manifests, move the CHANGELOG's
 # [Unreleased] entries under "## [X.Y.Z] - YYYY-MM-DD", and merge. Merges that
 # leave the version unchanged find the tag already present and do nothing.
 
 on:
-  workflow_run:
-    workflows: ["Validate package"]
-    types: [completed]
+  push:
     branches: [main]
   workflow_dispatch:
 
@@ -24,13 +21,12 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push')
+      github.event_name == 'push'
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      TARGET_SHA: ${{ github.sha }}
     steps:
       - name: Check out the validated commit
         uses: actions/checkout@v4
