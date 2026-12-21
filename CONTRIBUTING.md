@@ -200,8 +200,9 @@ and output language; this repository's rule does not change their portability.
 - Test PowerShell installation on Windows.
 - Test global and repository-level installation for each host.
 - Test one manual skill and one complete cycle in each supported host.
-- Merge. `.github/workflows/release.yml` runs after `Validate package` passes on
-  `main`. When the manifest version has no tag yet, it creates `vX.Y.Z` on that
+- Merge. Pull requests run `Validate package`; the `main` branch rules require
+  those checks before merge. `.github/workflows/release.yml` runs on the merge
+  push independently of validation. When the manifest version has no tag yet, it creates `vX.Y.Z` on that
   commit and publishes a GitHub release whose notes are the version's
   `CHANGELOG.md` section. A merge that leaves the version unchanged releases
   nothing. It can also be started by hand from the Actions tab.
