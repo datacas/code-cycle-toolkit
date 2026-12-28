@@ -5045,27 +5045,63 @@ def _redacted(warnings: list[str], env: dict[str, str]) -> list[str]:
     return cleaned
 
 
-def _location_free(text: str, config: dict[str, Any], cwd: str | None, root: Path | None,
-                   tmpdir: str | None) -> str:
-    """The resolved configuration without the per-dispatch clone and `$TMPDIR` paths.
+def _normalize_compose_project(config: dict[str, Any], base: list[str],
+                               env: dict[str, str], cwd: str | None) -> None:
+    """Normalize only the directory-derived project and its generated resource names."""
+    project = config.get("name")
+    if not isinstance(project, str) or not project or env.get("COMPOSE_PROJECT_NAME"):
+        return
+    options: dict[str, str] = {}
+    words = iter(base[2:-1])
+    for word in words:
+        key, equals, value = word.partition("=")
+        if DOCKER_COMPOSE_GLOBAL.get(key):
+            options.setdefault("--file" if key == "-f" else key, value if equals else next(words, ""))
+    if "-p" in options or "--project-name" in options:
+        return
+    directory = Path(cwd or ".")
+    if "--project-directory" in options:
+        directory /= options["--project-directory"]
+    else:
+        filename = options.get("--file")
+        if not filename and env.get("COMPOSE_FILE"):
+            filename = env["COMPOSE_FILE"].split(env.get("COMPOSE_PATH_SEPARATOR") or os.pathsep)[0]
+        if filename and filename != "-":
+            directory /= Path(filename).parent
+    default = re.sub(r"[^a-z0-9_-]", "", directory.resolve().name.lower()).lstrip("-_")
+    if project != default:
+        return
+    config["name"] = "<project>"
+    for section in ("networks", "volumes", "configs", "secrets"):
+        resources = config.get(section)
+        if not isinstance(resources, dict):
+            continue
+        for key, resource in resources.items():
+            if (isinstance(resource, dict) and not resource.get("external")
+                    and resource.get("name") == f"{project}_{key}"):
+                resource["name"] = f"<project>_{key}"
 
-    Compose resolves relative paths against the clone and names the project
-    after its directory; both differ per review dispatch, so the digest would
-    never match its consent again. Every other byte stays.
-    """
-    if cwd and isinstance(config.get("name"), str):
-        directory = re.sub(r"[^a-z0-9_-]", "", Path(cwd).resolve().name.lower())
-        if config["name"] == directory:
-            text = text.replace(json.dumps(directory), json.dumps("<project>"))
-    locations = []
+
+def _location_free(text: str, root: Path | None, tmpdir: str | None, *, digest: bool = False) -> str:
+    """Replace dispatch locations while retaining their relative suffixes."""
+    locations: dict[str, str] = {}
     for path, marker in ((root, "<checkout>"), (tmpdir, "<tmpdir>")):
         if path:
             for location in (str(path), str(Path(path).resolve())):
+                locations[location] = marker
                 # In JSON a Windows path's backslashes are escaped.
-                locations += [(location, marker), (json.dumps(location)[1:-1], marker)]
-    for location, marker in sorted(set(locations), key=lambda item: -len(item[0])):
-        text = text.replace(location, marker)
-    return text
+                locations[json.dumps(location)[1:-1]] = marker
+    paths = sorted(locations, key=len, reverse=True)
+    if not digest:
+        for location in paths:
+            text = text.replace(location, locations[location])
+        return text
+
+    # Escape every literal '<' in the same pass so inserted markers are never
+    # escaped. Match the longest path first and leave longer names intact.
+    patterns = [re.escape(path) + r"(?![\w.-])" for path in paths]
+    patterns.append("<")
+    return re.sub("|".join(patterns), lambda match: locations.get(match.group(), "<<"), text)
 
 
 def _resolve_compose(words: list[str], environment: dict[str, str], cwd: str | None,
@@ -5136,7 +5172,7 @@ def _run_bounded(arguments: list[str], cwd: str | None, env: dict[str, str],
     return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
 
 
-def _compose_failure_cause(stderr: object, env: dict[str, str], cwd: str | None,
+def _compose_failure_cause(stderr: object, env: dict[str, str],
                            root: Path | None, tmpdir: str | None) -> str:
     """The reason `docker compose config` gave, without warnings, paths or secrets.
 
@@ -5150,7 +5186,7 @@ def _compose_failure_cause(stderr: object, env: dict[str, str], cwd: str | None,
              if line.strip() and "level=warning" not in line and "variable is not set" not in line]
     if not lines:
         return ""
-    return _redacted([_location_free(lines[-1], {}, cwd, root, tmpdir)], env)[0]
+    return _redacted([_location_free(lines[-1], root, tmpdir)], env)[0]
 
 
 def _resolve_within_budget(base: list[str], env: dict[str, str], cwd: str | None,
@@ -5180,7 +5216,7 @@ def _resolve_within_budget(base: list[str], env: dict[str, str], cwd: str | None
                               f"({type(error).__name__}); the runtime cannot identify this run") from error
         if completed.returncode != 0:
             # Both attempts fail for the same reason; keep the first one given.
-            cause = cause or _compose_failure_cause(completed.stderr, env, cwd, root, tmpdir)
+            cause = cause or _compose_failure_cause(completed.stderr, env, root, tmpdir)
             continue
         try:
             config = json.loads(completed.stdout)
@@ -5188,11 +5224,12 @@ def _resolve_within_budget(base: list[str], env: dict[str, str], cwd: str | None
             config = None
         if isinstance(config, dict):
             warnings = _redacted(compose_warnings(config, root), env)
+            _normalize_compose_project(config, base, env, cwd)
             canonical = _location_free(json.dumps(config, sort_keys=True, separators=(",", ":")),
-                                       config, cwd, root, tmpdir)
+                                       root, tmpdir, digest=True)
             return {"config_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
                     "warnings": warnings}
-        canonical = _location_free(completed.stdout, {}, cwd, root, tmpdir)
+        canonical = _location_free(completed.stdout, root, tmpdir, digest=True)
         return {"config_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
                 "warnings": ["the effective configuration is not JSON; its mounts and "
                              "privileges were not inspected"]}
