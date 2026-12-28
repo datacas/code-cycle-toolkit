@@ -256,9 +256,32 @@ describes.
 run the CI gate once for that reviewed SHA. A clean `APPROVED` or
 `REVIEW_PASSED_AWAITING_CI` goes directly to the gate; do not dispatch another
 review because CI changed state. A failed or interrupted review is not
-completed and does not seed the guard. When the local
-verification barrier still has pending checks, its ordering and observability
-remain the separate concern tracked by #399.
+completed and does not seed the guard.
+
+**Local verification is checked before the gate.** It is an independent cap: when
+a required check is unverified or failed, or a required security audit is
+missing, the cycle stops without waiting for checks, because no CI result could
+make it ready. The stop keeps its own status and `stop_reason`, and reports the
+two gates side by side (#399):
+
+```
+  gates:   ci=CI_PASSED on 0123456789ab · local_verification=not_verified · unresolved_checks=configured-test · readiness=not_ready
+```
+
+- CI is read **once**, without waiting, for the head of the latest trusted clean
+  review receipt, and only where this cycle has a gate. A read this run already
+  made of that SHA is reused.
+- `ci` is a [gate result](#the-ci-gate): pending checks are `CI_PENDING`, an
+  unavailable provider is `CI_UNREADABLE`, and a head that moved is
+  `CI_HEAD_MOVED`, shown with the new head. None of them changes the stop.
+- A gate that is deliberately not read is `ci=not_read` with the reason: no
+  clean review to name a SHA, the `strict` policy without an execution plan, an
+  objective without a CI gate, or a non-GitHub code host.
+- A passing CI result never counts as the local check, even for the same
+  command.
+
+The decisions record and the cycle's status file carry the same facts under
+`gates`. A stop with no change request, such as a local-only run, has none.
 
 **Interrupted writing stages:** an implement or resolve stage records a
 [recovery checkpoint](recovery-checkpoints.md) of its worktree before it edits

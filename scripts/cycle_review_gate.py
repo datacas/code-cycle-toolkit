@@ -61,13 +61,16 @@ class ReviewGate:
     def pull_number(self: Any) -> str | None:
         return self.api._pull_number(self.state.change_request_id)
 
-    def read_ci(self: Any, head: str, role: str | None, *, once: bool) -> ci_gate.GateResult:
+    def read_ci(self: Any, head: str, role: str | None, *, once: bool,
+                move: bool = True) -> ci_gate.GateResult:
         """One read, or the one bounded wait, of the CI gate: recorded and shown.
 
         No stage runs while it waits and nothing else polls: under the parallel
-        policy this is the cycle's only wait on the code host's checks.
+        policy this is the cycle's only wait on the code host's checks. A read
+        made only to report a stopped cycle leaves the control state alone.
         """
-        self.control.move("ci")
+        if move:
+            self.control.move("ci")
         number = self.pull_number()
         if number is None:
             result = self.api.ci_gate.GateResult(
@@ -88,7 +91,89 @@ class ReviewGate:
         self.recorder.record_ci(result, mode="once" if once else "wait", role=role)
         self.status_writer.ci_observed(result, waiting=False)
         self.report.note(self.api._ci_line(result, once=once))
+        self.state.ci_reads[head] = result
         return result
+
+    def ci_gate_skip_reason(self: Any) -> str | None:
+        """Why this cycle has no runtime CI gate to report, or None when it has."""
+        if self.local_only:
+            return "a local-only run has no change request checks"
+        if not (self.parallel or self.plan_managed):
+            return ("the strict CI policy has no runtime CI gate; its stages wait for "
+                    "the checks themselves")
+        if self.execution_plan.objective != "merge_ready":
+            return f"the {self.execution_plan.objective} objective has no CI gate"
+        if self.code_host not in (None, "github"):
+            return "only GitHub checks can be read"
+        return None
+
+    def reviewed_head_on_record(self: Any) -> tuple[str | None, str | None, str | None]:
+        """The head of the latest clean review, as `(head, role, why not)`.
+
+        The same record a resume reuses: the latest trusted receipt is a clean
+        runtime review and no published finding blocks. It stops nothing.
+        """
+        number = self.pull_number()
+        trusted = self.api.trusted_logins(self.trusted_authors)
+        if number is None or not trusted:
+            return None, None, "no trusted clean review receipt can be identified"
+        try:
+            comments = self.remote.comments(self.repo_id, number)
+            latest = None
+            for comment in comments:
+                author = (comment.author.strip().casefold()
+                          if isinstance(comment.author, str) else None)
+                if author not in trusted:
+                    continue
+                found, _ = self.api.read_stage_evidence(comment.body)
+                mine = [receipt for receipt in found
+                        if receipt["repo"] == self.repo_id
+                        and receipt["change_request_id"] == number]
+                if mine:
+                    latest = mine[0]
+            if (latest is None or latest["stage"] not in {"review", "rereview"}
+                    or latest["status"] not in self.api.CLEAN_REVIEW_STATUSES
+                    or self.api.receipt_provenance(latest) != self.api.RUNTIME_PROVENANCE):
+                return None, None, "the latest trusted receipt is not a clean review"
+            published = self.api.recover_comment_history(
+                comments, trusted_authors=self.trusted_authors, scope=(self.repo_id, number))
+        except (self.api.CycleDriverError, self.api.ContractError,
+                self.api.HistoryError) as error:
+            return None, None, (
+                f"the review receipts could not be read: {self.api.readable(str(error), 200)}")
+        if any(finding.status == "open" and finding.blocks_approval
+               for finding in published.findings):
+            return None, None, "published findings still block the review"
+        return latest["head_sha"], latest["stage"], None
+
+    def capped_gates(self: Any) -> dict[str, Any] | None:
+        """Both gates of a cycle its local verification stopped (#399).
+
+        CI and local verification are separate facts about one SHA, and neither
+        changes the other: the checks are read once, without waiting, only to be
+        reported, and a read this run already made of that SHA is reused.
+        """
+        if self.state.change_request_id is None:
+            return None
+        head, role, skipped = None, None, self.ci_gate_skip_reason()
+        if skipped is None:
+            head, role, skipped = self.reviewed_head_on_record()
+        if head is None:
+            ci: dict[str, Any] = {"status": "not_read", "reason": skipped}
+        else:
+            result = self.state.ci_reads.get(head) or self.read_ci(head, role, once=True, move=False)
+            ci = {"status": result.status, "head_sha": head,
+                  "pr_head_sha": result.pr_head_sha, "reason": result.reason}
+        plan = self.state.verification_plan
+        judged = head or self.plan_head or ""
+        required = [check for check in plan.checks if check.required] if plan else []
+        states = {check.id: plan.current(check.id, judged) for check in required}
+        unresolved = [check for check, state in states.items() if state != "pass"]
+        unresolved += [check for check in self.state.declined_checks if check not in unresolved]
+        failed = self.plan_conclusion == "failed" or "fail" in states.values()
+        return {"reviewed_head_sha": head, "ci": ci,
+                "local_verification": "failed" if failed else "not_verified",
+                "unresolved_checks": unresolved, "readiness": "not_ready"}
 
     def receipt_problem(self: Any, role: str, head: str, attempts: set[str],
                         provenance: str = RUNTIME_PROVENANCE) -> str | None:

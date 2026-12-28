@@ -24,5 +24,8 @@ class SessionState:
     #: Configured checks the runtime saw declined, by check identity (#398).
     #: Read from its own permission outcomes, never from what an agent reported.
     declined_checks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The last CI gate result read for each head SHA, so a stop that reports
+    #: the gate never reads or waits for the same checks again (#399).
+    ci_reads: dict[str, Any] = field(default_factory=dict)
     #: Failed publications whose single retry the next dispatch carries (#446).
     retry_claim: tuple[str, ...] = ()

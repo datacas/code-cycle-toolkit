@@ -432,10 +432,12 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
     def stop(self, because: str, status: str = "HUMAN_INTERVENTION",
              reported: Reported | None = None, *,
              stop_reason: str = "stage_not_completed",
-             refusals_are_warnings: bool = False) -> CycleReport:
+             refusals_are_warnings: bool = False,
+             local_cap: bool = False) -> CycleReport:
         """Close the cycle. `refusals_are_warnings` is for a stop whose cause is a
         valid stage result: the commands the stage had refused are then listed as
-        warnings, never as part of why the cycle stopped."""
+        warnings, never as part of why the cycle stopped. `local_cap` marks a
+        stop local verification caused, so the CI gate is reported beside it."""
         if (self.report.stage_details and self.report.stage_details[-1].status
                 == "recovered_pending_verification"):
             refusals_are_warnings = True
@@ -472,6 +474,8 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                 because = f"objective {self.execution_plan.objective} completed before merge readiness"
         # Any final result names each pending check and how to resume (#398).
         extra_causes = self.declined_summary()
+        if status != self.api.APPROVED_END and (local_cap or stop_reason == "verification_unverified"):
+            self.report.gates = self.capped_gates()
         self.save_plan("stopped", stop_reason=stop_reason)
         self.control.move("stop")
         refusals = self.journal.refusals(stage_seq=self.recorder.stage_seq)
@@ -526,6 +530,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             reason=because,
             readiness=self.report.readiness,
             review_provenance=self.report.review_provenance,
+            gates=self.report.gates,
         )
         return self.report
 
