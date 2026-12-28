@@ -25,14 +25,14 @@ code_cycle:
   profiles:
     cheap_coder:
       primary: "codex:openai/gpt-6-luna high"
-      fallback: "claude:anthropic/claude-sonnet-5-5 high"
+      fallback: "claude:anthropic/claude-sonnet-5-6 high"
 
     deep_coder:
       primary: "codex:openai/gpt-6.2-sol medium"
       fallback: "claude:anthropic/claude-fable-5-2 medium"
 
     reviewer:
-      primary: "claude:anthropic/claude-sonnet-5-5 high"
+      primary: "claude:anthropic/claude-sonnet-5-6 high"
       fallback: "codex:openai/gpt-6-luna high"
 
     senior_reviewer:
@@ -44,15 +44,15 @@ code_cycle:
       fallback: "codex:openai/gpt-6.2-astra medium"
 
     coordinator:
-      primary: "claude:anthropic/claude-sonnet-5-5 medium"
+      primary: "claude:anthropic/claude-sonnet-5-6 medium"
       fallback: "codex:openai/gpt-6-luna medium"
 
     auxiliary_tool:
       primary: "codex:openai/gpt-6-luna medium"
-      fallback: "claude:anthropic/claude-sonnet-5-5 medium"
+      fallback: "claude:anthropic/claude-sonnet-5-6 medium"
 
     cheap_tool:
-      primary: "claude:anthropic/claude-sonnet-5-5 low"
+      primary: "claude:anthropic/claude-sonnet-5-6 low"
       fallback: "codex:openai/gpt-6-luna low"
 
   routing:
@@ -61,7 +61,7 @@ code_cycle:
   orchestration:
     mode: auto        
   # Experimental candidates for a reviewer comparison that has not run yet.
-  # `reviewer_a` matches the configured `reviewer` profile (claude-sonnet-5-5
+  # `reviewer_a` matches the configured `reviewer` profile (claude-sonnet-5-6
   # high) and `reviewer_b` is its OpenAI counterpart, so the comparison asks
   # whether `reviewer_b` could replace it; nothing presumes
   # which is better, the calibration decides that. This is the only place an
@@ -71,7 +71,7 @@ code_cycle:
     profiles:
       reviewer_a:
         provider: anthropic
-        model: claude-sonnet-5-5
+        model: claude-sonnet-5-6
         effort: high
       reviewer_b:
         provider: openai
