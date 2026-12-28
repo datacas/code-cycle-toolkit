@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,13 +59,21 @@ class ValidatePackageTests(unittest.TestCase):
         return target
 
     def test_copy_package_omits_untracked_files(self) -> None:
-        marker = ROOT / ".untracked-package-fixture"
-        self.assertFalse(marker.exists())
+        # A throwaway repository: modules run in parallel, and a file appearing
+        # in this checkout breaks the read-only stages other tests run in it.
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        source = Path(temporary.name)
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        (source / "tracked").write_text("part of the package", encoding="utf-8")
+        subprocess.run(["git", "-C", str(source), "add", "tracked"], check=True)
+        marker = source / ".untracked-package-fixture"
         marker.write_text("not part of the tracked package", encoding="utf-8")
-        self.addCleanup(marker.unlink)
 
-        package = self.copy_package()
+        with mock.patch(f"{__name__}.ROOT", source):
+            package = self.copy_package()
 
+        self.assertTrue((package / "tracked").exists())
         self.assertFalse((package / marker.name).exists())
 
     def assert_error_contains(self, errors: list[str], expected: str) -> None:
