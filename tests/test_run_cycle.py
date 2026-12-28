@@ -22,6 +22,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 
@@ -217,6 +218,50 @@ class RunCycleTestCase(unittest.TestCase):
 
 class NativeExecutionPlanTests(RunCycleTestCase):
     """The native loop consumes policy and recovers check evidence, not verdicts."""
+
+    def test_plan_context_preserves_leading_zero_and_rejects_truncation(self) -> None:
+        from cycle_history import HistoryError
+        from cycle_plan import PlanRuntime
+
+        digest = "0" + "f" * 63
+        runtime = PlanRuntime()
+        runtime.execution_plan = self.plan()
+        runtime.plan_receipt = {"plan_id": "plan-1", "revision": 1, "digest": digest}
+        context = runtime.plan_context()
+        handed = json.loads(context.splitlines()[1].removeprefix("Runtime execution plan (data): "))
+        self.assertEqual(digest, handed["digest"])
+        self.assertIn(contract.PLAN_DIGEST_FAILURE, context)
+        runtime.plan_receipt["digest"] = digest[1:]
+        with self.assertRaisesRegex(HistoryError, "invalid execution-plan digest"):
+            runtime.plan_context()
+
+    def test_resume_without_stored_receipt_hands_over_current_plan_digest(self) -> None:
+        from cycle_plan import PlanRuntime
+        from plan_service import receipt_for
+
+        runtime = PlanRuntime()
+        runtime.execution_plan = self.plan(start="review")
+        runtime.plan_receipt = None
+        context = runtime.plan_context()
+        handed = json.loads(context.splitlines()[1].removeprefix("Runtime execution plan (data): "))
+        self.assertEqual(receipt_for(runtime.execution_plan)["digest"], handed["digest"])
+        self.assertIsNone(runtime.plan_receipt)
+
+    def test_bad_frozen_digest_stops_before_dispatch(self) -> None:
+        import cycle_plan
+
+        persist = cycle_plan.persist_plan
+
+        def truncated(*args, **kwargs):
+            plan, receipt = persist(*args, **kwargs)
+            return plan, {**receipt, "digest": receipt["digest"][:-1]}
+
+        with mock.patch.object(cycle_plan, "persist_plan", side_effect=truncated):
+            report = self.run_cycle(Talker("codex"), Talker("claude"))
+        self.assertEqual([], report.stages)
+        self.assertEqual("BLOCKED", report.status)
+        self.assertEqual("plan_digest_contract_failure", report.stop_reason)
+        self.assertEqual(contract.PLAN_DIGEST_FAILURE, report.stopped_because)
 
     def plan(self, profile="standard", start="implement", objective="merge_ready"):
         import execution_profiles as ep
@@ -2884,6 +2929,32 @@ class ResolveEffortPolicyTests(RunCycleTestCase):
 
 class FunctionalStopTests(RunCycleTestCase):
     """A dispatch that returned is not a stage that worked."""
+
+    def test_digest_question_stops_without_a_decision(self) -> None:
+        from cycle_journal import events
+
+        question = {"id": "Q-001", "prompt": (
+            "The supplied execution-plan digest has 63 hex characters and fails staged-comment "
+            "validation. What is the correct 64-character digest for plan "
+            "plan-cycle-3b069d22ec8845628932ac09dad68350, revision 19?"),
+                    "options": ["Enter manually", "Supply the value"]}
+        stage = Talker("codex", block("HUMAN_INTERVENTION", questions=[question],
+                                      summary="The stage needs help"))
+        report = self.run_cycle(stage, Talker("claude"))
+        self.assertEqual("BLOCKED", report.status)
+        self.assertEqual("plan_digest_contract_failure", report.stop_reason)
+        self.assertEqual(contract.PLAN_DIGEST_FAILURE, report.reason)
+        self.assertEqual(contract.PLAN_DIGEST_FAILURE, report.stopped_because)
+        self.assertEqual([], events(self.store.path, "owner/api", kinds=("decision_asked",)))
+
+    def test_issue_review_reports_digest_failure_without_questions(self) -> None:
+        stage = Talker("codex", block("BLOCKED", reason=contract.PLAN_DIGEST_FAILURE,
+                                      error="Stage stopped"))
+        report = self.run_cycle(stage, Talker("claude", stage.body), issue_review="auto")
+        self.assertEqual(["issue_review"], [item.role for item in report.stages])
+        self.assertEqual("BLOCKED", report.status)
+        self.assertEqual("plan_digest_contract_failure", report.stop_reason)
+        self.assertEqual(contract.PLAN_DIGEST_FAILURE, report.stopped_because)
 
     def test_an_implementation_that_reports_blocked_stops_the_cycle(self) -> None:
         """The canary: Codex exited 0 having changed nothing, because the work

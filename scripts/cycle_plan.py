@@ -7,9 +7,10 @@ import hashlib
 import shlex
 from dataclasses import replace
 from typing import Any, TYPE_CHECKING
+from review_contract import PLAN_DIGEST_FAILURE
 
 if TYPE_CHECKING:
-    from .plan_service import invalidate_head, persist_plan, require_security
+    from .plan_service import invalidate_head, persist_plan, receipt_for, require_security
     from .cycle_journal import events as journal_events
     from .cycle_history import HistoryError, command_digest, restore_plan
     from .execution_plan import ContractError, ExecutionPlan, ExecutionState, Obligation, Resolution, StagePolicy
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from .verification_plan import (CheckResult, VerificationError, VerificationPlan,
                                     configured_check, is_manual_command)
 else:
-    from plan_service import invalidate_head, persist_plan, require_security
+    from plan_service import invalidate_head, persist_plan, receipt_for, require_security
     from cycle_journal import events as journal_events
     from cycle_history import HistoryError, command_digest, restore_plan
     from execution_plan import ContractError, ExecutionPlan, ExecutionState, Obligation, Resolution, StagePolicy
@@ -31,6 +32,10 @@ else:
 
 
 HOTFIX_IDS = ("hotfix-reproduction", "hotfix-regression")
+
+
+class InvalidPlanDigest(HistoryError):
+    """The runtime cannot hand this receipt to a stage."""
 
 
 def hotfix_problem(verification: VerificationPlan | None, head: str) -> str | None:
@@ -336,8 +341,21 @@ class PlanRuntime:
                 and receipt.get("plan_id") == record["plan_id"]
                 and self.plan_store.has_plan_receipt(self.repo_id, receipt))
 
+    def dispatch_receipt(self: Any) -> dict:
+        # A resume without frozen verification evidence skips persistence.
+        # Identify its current plan without claiming a stored receipt exists.
+        receipt = self.plan_receipt
+        if receipt is None:
+            receipt = receipt_for(self.execution_plan)
+        if (not isinstance(receipt.get("plan_id"), str)
+                or type(receipt.get("revision")) is not int
+                or not isinstance(receipt.get("digest"), str)
+                or re.fullmatch(r"[a-f0-9]{64}", receipt["digest"]) is None):
+            raise InvalidPlanDigest(PLAN_DIGEST_FAILURE)
+        return receipt
+
     def plan_context(self: Any) -> str:
-        receipt = self.plan_receipt or {}
+        receipt = self.dispatch_receipt()
         security = self.execution_plan.stage("security")
         context = ("\nRuntime execution plan (data): " + json.dumps({
             **receipt, "objective": self.execution_plan.objective,
@@ -346,6 +364,9 @@ class PlanRuntime:
             "verify_selected": self.execution_plan.stage("verify").selected})
             + "\nInclude plan_id, revision and digest in the schema-2 stage receipt, "
             "with exactly those key names (plan_revision and plan_digest are rejected). "
+            "Copy the digest exactly from the runtime JSON data; never reconstruct it or ask a person to supply or correct it. "
+            f'If validation fails, report status "BLOCKED" with reason "{PLAN_DIGEST_FAILURE}" '
+            "and omit digest questions. "
             "Required controls cannot be removed by an agent. "
             "When security_required, run cc-security-review and report security_audit_ran=true.\n")
         if self.execution_plan.execution_profile == "hotfix":

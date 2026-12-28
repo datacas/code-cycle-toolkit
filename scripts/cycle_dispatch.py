@@ -18,7 +18,8 @@ from prepared_publication import (
     awaiting_upload, latest_preparation, matches_checkout, verified_candidate,
 )
 from review_contract import (
-    ModelSpec, RunLine, prepare_runtime_review, recover_comment_history,
+    ModelSpec, RunLine, plan_digest_contract_failure, prepare_runtime_review,
+    recover_comment_history,
 )
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, StageOutcome, StagePolicy
@@ -346,6 +347,14 @@ class StageDispatch:
                 # Assisted repair requires this proof; absent storage stays manual.
                 pass
         reported = self.api.read_structured_result(outcome.result)
+        contract_failure = plan_digest_contract_failure(reported.payload, self.dispatch_receipt())
+        if contract_failure is not None:
+            reported = replace(reported, status="BLOCKED", payload=contract_failure,
+                               plan_digest_failure=contract_failure["reason"])
+            self.journal.record(
+                "stage_result", role=role, stage_seq=self.recorder.stage_seq,
+                attempt_id=attempt_id, component="contract_validation", status="failed",
+                reason=contract_failure["reason"])
         if role not in self.api.PUBLISHING_ROLES and outcome.result is not None:
             audit = outcome.result.artifacts.get("publication_audit")
             if isinstance(audit, dict):
@@ -533,6 +542,9 @@ class StageDispatch:
                 return self.stop(self.api._elsewhere(outcome), "IN_PROGRESS",
                                  stop_reason="stage_not_completed")
             return self.stop(self.api._elsewhere(outcome), reported=reported)
+        if reported.plan_digest_failure is not None:
+            return self.stop(reported.plan_digest_failure, "BLOCKED", reported=reported,
+                             stop_reason="plan_digest_contract_failure", refusals_are_warnings=True)
         return None
 
     def record_external_changes(self: Any, role: str, movements) -> None:
@@ -753,7 +765,7 @@ class StageDispatch:
                 retry_outcome = None
                 retry_reported = self.api.Reported()
                 if target is not None:
-                    retry_outcome, retry_reported, _, _ = self.run(
+                    retry_outcome, retry_reported, retry_tampered, _ = self.run(
                         self.api.ISSUE_REVIEW_ROLE,
                         retry_instruction + self.plan_context(),
                         escalated=escalated,
@@ -761,6 +773,8 @@ class StageDispatch:
                         target_override_used_fallback=outcome.decision.used_fallback,
                         allow_questions_only=True,
                         issue_snapshot=snapshot)
+                    if retry_reported.plan_digest_failure is not None:
+                        return self.unfinished(retry_outcome, retry_reported, retry_tampered)
                 retry_payload = retry_reported.payload
                 retry_is_questions_only = (
                     retry_outcome is not None and retry_outcome.succeeded
@@ -994,7 +1008,7 @@ class StageDispatch:
                           and self.reconciles_reviews(change_request_id))
         prior_review = None
         prior_comments = None
-        review_plan = dict(self.plan_receipt or {})
+        review_plan = dict(self.dispatch_receipt())
         if (role in {"review", "resolve", "rereview"} and change_request_id
                 and self.reconciles_reviews(change_request_id)):
             try:

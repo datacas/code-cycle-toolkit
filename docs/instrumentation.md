@@ -723,7 +723,9 @@ never written. Check names stay in the published comment.
 `telemetry.STOP_REASONS`: `approved`, `iteration_limit`, `no_progress`,
 `repeated_findings`, `stage_not_completed` (a stage reported something other
 than a completion, or only started work that finishes elsewhere),
-`dispatch_failed`, `local_only`, `permission_required` (schema 20: a stage
+`plan_digest_contract_failure` (the runtime rejected a frozen receipt or a
+stage could not validate the execution-plan digest), `dispatch_failed`,
+`local_only`, `permission_required` (schema 20: a stage
 needs a sensitive sandbox grant nobody answered; see *Sensitive sandbox grants*
 in `routing.md`), `manual_rereview_rejected` (schema 22: the latest receipt is a
 manual rereview a resume cannot close on; see *Manual rereview* in

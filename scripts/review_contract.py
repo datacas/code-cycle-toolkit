@@ -185,6 +185,56 @@ def _check_receipt(value: object) -> dict:
     return value
 
 
+PLAN_DIGEST_FAILURE = "runtime contract failure: invalid execution-plan digest"
+_PLAN_DIGEST = re.compile(
+    r"\b(?:execution[ _-]plan(?:'s)? (?:digest|sha[- ]?256)"
+    r"|(?:digest|sha[- ]?256) (?:of the execution[ _-]plan|del plan de ejecuci[oó]n)"
+    r"|plan_digest)\b")
+_VALUE_REQUEST = re.compile(
+    r"(?:^|[.!?;]\s*)[¿]?(?:please\s+|can you\s+|could you\s+)?"
+    r"(?:what is|what's|provide|supply|enter|give|correct|proporciona|indica|introduce|cu[aá]l es)"
+    r"\s+(?:(?:the|el|a|correct|correcto|valid|v[aá]lido|64[- ](?:character|hex))\s+)*"
+    r"(?:execution[ _-]plan(?:'s)? |plan )?(?:digest|sha[- ]?256|plan_digest)\b"
+    r"(?=\s*(?:$|[?.!,;:]|for (?:the )?plan\b|of the execution[ _-]plan\b|del plan\b))")
+
+
+def _asks_for_plan_digest(question: object, receipt: dict) -> bool:
+    if not isinstance(question, dict) or not isinstance(question.get("prompt"), str):
+        return False
+    prompt = question["prompt"].strip().casefold()
+    # A decision about a policy can mention a digest. Require both a request
+    # for the value itself and evidence that it belongs to this execution plan.
+    if not _VALUE_REQUEST.search(prompt):
+        return False
+    if _PLAN_DIGEST.search(prompt):
+        return True
+    plan_id = receipt.get("plan_id")
+    if not isinstance(plan_id, str) or not plan_id:
+        return False
+    return re.search(r"(?<![\w-])" + re.escape(plan_id.casefold()) + r"(?![\w-])", prompt) is not None
+
+
+def plan_digest_contract_failure(payload: object, receipt: dict) -> dict | None:
+    """Keep independent questions and classify a stage's explicit digest failure."""
+    if not isinstance(payload, dict):
+        return None
+    questions = payload.get("questions")
+    remaining = ([q for q in questions if not _asks_for_plan_digest(q, receipt)]
+                 if isinstance(questions, list) else [])
+    asked = isinstance(questions, list) and len(remaining) != len(questions)
+    if not asked and not (payload.get("status") == "BLOCKED"
+                          and payload.get("reason") == PLAN_DIGEST_FAILURE):
+        return None
+    failure = payload.copy()
+    failure.update(status="BLOCKED", reason=PLAN_DIGEST_FAILURE)
+    if asked:
+        if remaining:
+            failure["questions"] = remaining
+        else:
+            del failure["questions"]
+    return failure
+
+
 def read_stage_evidence(text: str) -> tuple[list[dict], list[MalformedReceipt]]:
     """Read every receipt of a comment on its own (#438).
 

@@ -160,6 +160,7 @@ STOP_REASONS = frozenset({
     "approved", "iteration_limit", "no_progress", "repeated_findings",
     "stage_not_completed", "dispatch_failed", "local_only",
     "needs_refinement", "readiness_unconfirmed", "interrupted",
+    "plan_digest_contract_failure",
     # The CI gate of the parallel policy (schema 19).
     "ci_timeout", "ci_unreadable", "ci_not_passing", "head_moved",
     # A change-request head cannot be synchronized without losing work.
