@@ -323,6 +323,7 @@ class StageDispatch:
                 escalation_finding_ids=(escalation_finding_ids
                                          if resolve_escalated else ()),
                 resolve_escalated=resolve_escalated,
+                review_verification=self.state.verification_plan if role in {"review", "rereview"} else None,
                 **stage_kwargs)
             if artifact is not None:
                 tampered = artifact.changed()
@@ -1200,7 +1201,9 @@ class StageDispatch:
                 receipt = dict(schema=2, repo=self.repo_id, change_request_id=change_request_id,
                                stage=role, attempt_id=attempt, head_sha=head, status=reported.status,
                                **review_plan)
-                normalized, body = prepare_runtime_review(prior_review, payload, receipt, run)
+                normalized, body = prepare_runtime_review(
+                    prior_review, payload, receipt, run,
+                    reconciliation=reported.runtime.get("reconciliation"))
                 current = self.remote.comments(self.repo_id, change_request_id)
                 # Ordinary discussion can arrive while a reviewer runs. Only
                 # changes to the trusted contract can conflict with assignment.
@@ -1308,6 +1311,8 @@ class StageDispatch:
             return reported, self.stop(because,
                                   "BLOCKED" if (reported.payload or {}).get("publication_pending") is True
                                   else self.api.UNRESOLVED_END, reported=reported,
+                                  stop_reason=("permission_required" if refusal_is_cause and
+                                               role in {"review", "rereview"} else "stage_not_completed"),
                                   refusals_are_warnings=bool(cause) and not refusal_is_cause)
         reconciled = (reported.runtime or {}).get("reconciliation")
         self.record_resume_point(

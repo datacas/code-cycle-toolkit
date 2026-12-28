@@ -251,6 +251,28 @@ Completed stage states are retained when the policy and HEAD still match.
 Analysis such as
 #127 can read this metadata without reading prompts.
 
+### Refused operations during review and rereview (#577)
+
+A complete clean review can reach the CI gate after a refused optional read.
+The runtime records dispensable refusals as warnings. A completed verdict
+including `CHANGES_REQUESTED` can still publish its findings after a refused
+variant of a configured command. Exact checks retain their verification rules.
+
+For a stopped review, a compatible `completed_status` takes precedence.
+Inference requires verified tests with evidence of a passing check on the
+reviewed head.
+Empty findings alone leave the stage blocked. A separate reported cause also
+prevents recovery. Under `parallel` the inferred verdict is
+`REVIEW_PASSED_AWAITING_CI`. Under `strict` both explicit and inferred
+`APPROVED` require CI counts for that head with at least one pass, zero
+failures and zero pending, missing, skipped or cancelled checks. The current
+head, trusted receipt and required verification still govern approval.
+
+An essential refusal stops the stage with `permission_required` and names the
+operation. Missing or conflicting findings, a pending required check or an
+unknown operation prevent recovery. See the [review evidence rules](role-workspace-policy.md#review-refusals-577)
+and [permission decisions](host-permissions.md#review-refusals-577).
+
 ### Rejected review receipts on resume
 
 A rejected receipt in a trusted change-request comment is never used as review

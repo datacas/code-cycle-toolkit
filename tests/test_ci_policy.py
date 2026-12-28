@@ -8,6 +8,7 @@ stays the original flow.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 import io
 import json
 import re
@@ -28,6 +29,7 @@ import cycle_journal as cj  # noqa: E402
 import cycle_plan  # noqa: E402
 import cycle_review_gate  # noqa: E402
 import cycle_session  # noqa: E402
+import grants  # noqa: E402
 import review_contract as contract  # noqa: E402
 import run_cycle as rc  # noqa: E402
 import telemetry as tm  # noqa: E402
@@ -1225,6 +1227,156 @@ class ResumeTests(ParallelTestCase):
         self.resume(start_from="review")
 
         self.assertEqual(1, len(self.dispatched("review")))
+
+
+class ReviewRefusalTests(ParallelTestCase):
+    """#577. Supply observed refusals independently of today's command table."""
+
+    def run_review(self, status, command, *, role="rereview", policy="parallel", **fields):
+        commands = command if isinstance(command, list) else [command]
+        class Reviewer(Stage):
+            def dispatch(self, target, task, **kw):
+                result = super().dispatch(target, task, **kw)
+                return replace(result, artifacts={**result.artifacts, "command_refusals": [
+                    {"tool": "Bash", "input": {"command": read}, "rule": "command_table"}
+                    if isinstance(read, str) else read
+                    for read in commands]})
+
+        self.github = RuntimeReviewResumeTests.Remote(clock=self.clock)
+        self.github.set_checks(HEAD, PASSED)
+        self.stages()
+        self.reviewer = Reviewer("claude", self.github, **{
+            role: [(status, {"publish": False, "change_request_id": "4",
+                            "tests": {"passed": True, "conclusion": "verified", "checks": [
+                                {"id": "configured-test", "command": "python3 scripts/run_tests.py",
+                                 "head_sha": HEAD, "result": "pass", "required": True,
+                                 "evidence": {"exit_code": 0, "executed": 2916}}]},
+                            **({"new_findings": []} if role == "rereview" else {}), **fields})]})
+        broker = grants.ConsentBroker("owner/api", platform="linux",
+                                      store=grants.ConsentStore(self.home / "consents.json"))
+        return self.parallel(start_from=role, change_request_id="4", consent=broker, ci_policy=policy,
+                             allowed_verify_commands=("python3 -m unittest",))
+
+    def test_574_blocked_rereview_reaches_ci(self):
+        command = "gh pr view 574 --json comments --jq '.comments[-1].url'"
+        report = self.run_review("BLOCKED", command, checks={
+            "head_sha": HEAD, "passed": 7, "pending": 0, "failed": 0})
+        self.assertEqual(rc.APPROVED_END, report.status, report.explain())
+        self.assertEqual(AWAITING, report.verdict)
+        self.assertIn(("ci_read", HEAD, gate.SUCCESS), self.events())
+        self.assertIn(command, report.explain())
+        self.assertIn("Effective verdict " + AWAITING + " (inferred)", self.github.items[-1].body)
+        self.assertEqual(AWAITING, contract.stage_evidence(self.github.items[-1].body)[0]["status"])
+        self.assertFalse(report.permission_requests)
+        self.assertFalse([item for item in cj.decisions(self.store.path, "owner/api", "API-7")
+                          if item["component"] == "unattended_denial"])
+
+    def test_608_failed_review_honours_explicit_approval(self):
+        report = self.run_review("failed", "git grep 'receipt' docs", role="review",
+                                 completed_status="APPROVED")
+        self.assertEqual(rc.APPROVED_END, report.status, report.explain())
+        self.assertEqual("APPROVED", report.verdict)
+        self.assertIn("Reported failed. Effective verdict APPROVED (explicit)", self.github.items[-1].body)
+
+    def test_strict_infers_approval_for_complete_review(self):
+        report = self.run_review("FAILED", "git grep 'receipt' docs", role="review", policy="strict",
+                                 checks={"head_sha": HEAD, "passed": 7, "pending": 0, "failed": 0})
+        self.assertEqual(rc.APPROVED_END, report.status, report.explain())
+        self.assertEqual("APPROVED", report.verdict)
+        self.assertFalse(self.rows("ci"))
+
+    def test_strict_requires_passing_ci_for_both_inferred_and_explicit_approval(self):
+        passed = {"head_sha": HEAD, "passed": 6, "pending": 0, "failed": 0}
+        for checks in (None, {**passed, "pending": 1}, {**passed, "failed": 1},
+                       {**passed, "head_sha": OTHER}, {**passed, "passed": 0},
+                       {**passed, "skipped": 1}, {**passed, "missing": 1},
+                       {"head_sha": HEAD, "passed": 6, "failed": 0}):
+            for claim in ({}, {"completed_status": "APPROVED"}):
+                with self.subTest(checks=checks, claim=claim):
+                    report = self.run_review("BLOCKED", "pwd", role="review", policy="strict",
+                                             checks=checks, **claim)
+                    self.assertFalse(report.approved)
+                    self.assertFalse(self.github.items)
+                    self.assertFalse(self.rows("ci"))
+
+    def test_other_stops_and_empty_results_do_not_prove_completion(self):
+        for fields in ({"reason": "unreadable diff"}, {"error": "missing history"},
+                       {"summary": "review interrupted"}, {"blocking_reason": "diff unreadable"},
+                       {"tests": {}},
+                       {"tests": {"passed": True, "conclusion": "verified"}},
+                       {"tests": {"passed": True, "conclusion": "verified", "checks": [
+                           {"id": "configured-test", "result": "pass", "head_sha": OTHER,
+                            "evidence": {"exit_code": 0}}]}},
+                       {"tests": {"passed": True, "conclusion": "verified", "checks": [
+                           {"id": "configured-test", "result": "pass", "head_sha": HEAD}]}}):
+            with self.subTest(fields=fields):
+                report = self.run_review("BLOCKED", "pwd", **fields)
+                self.assertFalse(report.approved)
+                self.assertFalse(self.github.items)
+                self.assertFalse(self.rows("ci"))
+
+    def test_completed_review_keeps_findings_after_refused_verify_variant(self):
+        finding = {**FINDING, "title": "Missing test", "path": "app.py"}
+        report = self.run_review("CHANGES_REQUESTED", "python3 -m unittest tests.test_ci_policy",
+                                 role="review", findings=[finding])
+        self.assertTrue(self.github.items, report.explain())
+        self.assertIn("CHANGES_REQUESTED", self.github.items[0].body)
+        self.assertIn("REV-001", self.github.items[0].body)
+        self.assertFalse(report.permission_requests)
+
+    def test_optional_native_read_and_inherited_mcp_reach_ci(self):
+        events = [{"tool": "Read", "input": {"file_path": "docs/README.md"}},
+                  {"tool": "mcp__docs__lookup", "input": {}}]
+        report = self.run_review("BLOCKED", events)
+        self.assertEqual(rc.APPROVED_END, report.status, report.explain())
+        self.assertIn(("ci_read", HEAD, gate.SUCCESS), self.events())
+        self.assertIn("Read docs/README.md", self.github.items[-1].body)
+        self.assertIn("mcp__docs__lookup", self.github.items[-1].body)
+        self.assertFalse(report.permission_requests)
+
+    def test_completed_awaiting_review_keeps_ci_gate_after_refused_variant(self):
+        report = self.run_review(AWAITING, "python3 -m unittest tests.test_ci_policy")
+        self.assertEqual(rc.APPROVED_END, report.status, report.explain())
+        self.assertIn(("ci_read", HEAD, gate.SUCCESS), self.events())
+        self.assertFalse(report.permission_requests)
+
+    def test_essential_native_read_still_stops(self):
+        command = "Read docs/README.md"
+        report = self.run_review("BLOCKED", {"tool": "Read", "input": {"file_path": "docs/README.md"}},
+                                 permission_effects=[{"command": command, "essential": True}])
+        self.assertEqual("permission_required", report.stop_reason, report.explain())
+        self.assertIn(command, report.stopped_because)
+        self.assertFalse(self.github.items)
+
+    def test_executing_and_writing_commands_are_not_optional_reads(self):
+        for command in ("env python3 scripts/run_tests.py", "env git push", "sort -o file",
+                        "sort -rofile", "sort --output=file", "rg --pre cmd", "rg --pre=cmd",
+                        "pwd; rtk proxy env git push"):
+            with self.subTest(command=command):
+                report = self.run_review("BLOCKED", command, role="review")
+                self.assertFalse(report.approved)
+                self.assertFalse(self.github.items)
+                self.assertFalse(self.rows("ci"))
+
+    def test_ambiguous_results_do_not_reach_ci(self):
+        for fields in ({"completed_status": "CHANGES_REQUESTED"}, {"blocking_findings": ["REV-001"]},
+                       {"verified_findings": [{"id": "REV-001", "status": "invalid"}]},
+                       {"reviewed_head_sha": OTHER},
+                       {"tests": {"conclusion": "not_verified"}}, {"questions": [{"id": "Q-001"}]}):
+            with self.subTest(fields=fields):
+                report = self.run_review("BLOCKED", "pwd", **fields)
+                self.assertFalse(report.approved)
+                self.assertFalse(self.rows("ci"))
+                self.assertFalse(self.github.items)
+
+    def test_574_required_read_still_stops(self):
+        command = "git grep 'receipt' docs"
+        report = self.run_review("BLOCKED", ["pwd", command], tests={"checks": [
+            {"id": "docs-ac5", "required": True, "command": command, "result": "unverified"}]})
+        self.assertEqual("permission_required", report.stop_reason, report.explain())
+        self.assertIn(command, report.stopped_because)
+        self.assertFalse(self.rows("ci"))
+        self.assertFalse(self.github.items)
 
 
 class RuntimeReviewResumeTests(ParallelTestCase):

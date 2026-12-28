@@ -259,6 +259,7 @@ class _StageRun:
     #: Observed once, before the first routing: the diff does not change
     #: between an attempt and its reroute.
     change: ChangeSignals | None
+    review_verification: Any = None
     parent_attempt_id: str | None = None
     parent_executor: str | None = None
     frozen_identity: tuple[str, str] | None = None
@@ -596,6 +597,7 @@ class CycleRecorder:
             WorkspacePolicy.WORKSPACE_WRITE, WorkspacePolicy.DISPOSABLE,
         }
         runtime_review_publication = dispatch_kwargs.pop("runtime_review_publication", False)
+        review_verification = dispatch_kwargs.pop("review_verification", None)
         publishes = contract.publishes and not self.local_only
         publication_permissions = (
             contract.publication_permissions if publishes else ()
@@ -635,6 +637,7 @@ class CycleRecorder:
             target_override=target_override,
             target_override_used_fallback=target_override_used_fallback,
             workspace_policy=workspace_policy, writes=writes, publishes=publishes,
+            review_verification=review_verification,
             dispatch_kwargs=dispatch_kwargs, stage_signals=stage_signals, change=change,
         )
 
@@ -1509,12 +1512,15 @@ class CycleRecorder:
                  *(result.artifacts.get("sandbox_denials") or ()))
                 if isinstance(item, dict) and item.get("command"))
             from stage_permissions import _is_verification_command
+            reviewing = run.role in {"review", "rereview"}
+            frozen = run.review_verification.checks if reviewing and run.review_verification else ()
+            from command_permissions import same_command, RECONCILABLE_DENIALS
             classify_denials(
                 records, payload, publication=publication, cwd=cwd, environment=sandbox_commands,
-                mandatory=lambda command: _is_verification_command(command, command_policy))
+                mandatory=lambda command: (_is_verification_command(command, command_policy)
+                    or any(check.required and same_command(command, check.command) for check in frozen)))
             # Completed stages can omit accessory operations; otherwise require
             # an observed retry. Configured checks keep their own obligations.
-            from command_permissions import same_command, RECONCILABLE_DENIALS
             executions = result.artifacts.get("command_executions") or []
             for record in records:
                 record["worked_around"] = (record.get("class") in RECONCILABLE_DENIALS
@@ -1523,10 +1529,23 @@ class CycleRecorder:
             if records:
                 result = replace(result, artifacts={**result.artifacts, "denial_records": records})
             configured_checks = tuple(command for command, item in grantable.items() if item.get("check"))
+            if reviewing:
+                # Ask about the dependency even when an incidental read came first.
+                records.sort(key=lambda item: item["class"] in RECONCILABLE_DENIALS)
             for record in records:
                 refused = grantable.get(record["command"]) or next(
                     (item for item in grantable.values()
                      if record["target"] and item["command"].endswith(record["target"])), None)
+                # A verify prefix also matches exploratory variants. A finished
+                # review can publish its verdict without retrying a variant.
+                # Exact configured and frozen checks keep their consent path.
+                if (reviewing and refused and refused.get("check")
+                        and payload.get("status") in {*completion_statuses().get(run.role, ()),
+                                                      "REVIEW_PASSED_AWAITING_CI"}
+                        and not any(same_command(record["command"], command)
+                                    for command in command_policy.verification_commands)
+                        and not any(same_command(record["command"], check.command) for check in frozen)):
+                    refused = {key: value for key, value in refused.items() if key != "check"}
                 denied = refused is not None and refused["resource"] in attempt.denied_before
                 spoken, essential = reconcile_result(
                     result.agent_output,
@@ -1537,7 +1556,8 @@ class CycleRecorder:
                         "requires_human": False},
                     DENY if denied else None,
                     run.role, denials=records, publication=publication,
-                    configured_checks=configured_checks)
+                    configured_checks=configured_checks, ci_policy=self.ci_policy,
+                    verification=run.review_verification)
                 result = replace(result, agent_output=spoken)
                 # A configured check is never essential, yet an unanswered one
                 # is still asked before it is left unverified (#398).

@@ -1084,14 +1084,28 @@ class BlockedReconciliationTests(unittest.TestCase):
         self.assertEqual("unverified", payload["tests"]["checks"][0]["result"])
         self.assertEqual("not_verified", payload["tests"]["conclusion"])
 
-    def test_a_role_that_does_not_publish_is_never_reconciled(self):
-        # REV-001: only `implement` and `resolve` have a published state to verify.
+    def test_declined_configured_check_cannot_bypass_review_reconciliation(self):
+        command = "python3 -m unittest"
+        spoken = block("BLOCKED", head_sha=SHA, reviewed_head_sha=SHA, findings=[],
+                       blocking_findings=[], completed_status="APPROVED",
+                       checks={"head_sha": SHA, "passed": 1, "failed": 0, "pending": 1})
+        records = cp.denial_records([self.bash(command)], replace(self.policy, role="review"),
+                                    "claude", str(self.cwd))
+        cp.classify_denials(records, payload_of(spoken), mandatory=lambda _: True)
+        spoken, essential = cp.reconcile_result(
+            spoken, {"command": command, "resource": "grant", "check": "verify:" + command},
+            cp.DENY, "review", denials=records)
+        self.assertFalse(essential)
+        self.assertEqual("BLOCKED", payload_of(spoken)["status"])
+        self.assertFalse(payload_of(spoken)["reconciliation"]["reconciled"])
+
+    def test_a_completion_claim_without_role_evidence_is_never_reconciled(self):
         for role, completed in (("review", "REVIEW_PASSED_AWAITING_CI"), ("rereview", "REVIEW_PASSED_AWAITING_CI"),
                                 ("verify", "VERIFIED"), ("issue_review", "NEEDS_REFINEMENT")):
             with self.subTest(role=role):
                 payload, records = self.settle([self.bash("pwd")], published(), role=role, completed=completed)
                 self.assertEqual("BLOCKED", payload["status"])
-                self.assertNotIn("reconciliation", payload)
+                self.assertFalse(payload.get("reconciliation", {}).get("reconciled"))
                 self.assertEqual(cp.AUXILIARY_DENIAL, records[0]["class"])
 
     def test_a_chained_command_is_not_classified_by_its_first_part(self):
