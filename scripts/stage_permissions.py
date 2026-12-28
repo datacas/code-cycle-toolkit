@@ -5084,21 +5084,24 @@ def _normalize_compose_project(config: dict[str, Any], base: list[str],
 
 def _location_free(text: str, root: Path | None, tmpdir: str | None, *, digest: bool = False) -> str:
     """Replace dispatch locations while retaining their relative suffixes."""
-    locations = []
+    locations: dict[str, str] = {}
     for path, marker in ((root, "<checkout>"), (tmpdir, "<tmpdir>")):
         if path:
             for location in (str(path), str(Path(path).resolve())):
+                locations[location] = marker
                 # In JSON a Windows path's backslashes are escaped.
-                locations += [(location, marker), (json.dumps(location)[1:-1], marker)]
-    if digest:
-        # A literal marker in a command or mount must not equal a substituted path.
-        text = text.replace("<checkout>", "<<checkout>").replace("<tmpdir>", "<<tmpdir>")
-    for location, marker in sorted(set(locations), key=lambda item: -len(item[0])):
-        if digest:
-            text = re.sub(re.escape(location) + r'(?=$|[/\\\s":,])', marker, text)
-        else:
-            text = text.replace(location, marker)
-    return text
+                locations[json.dumps(location)[1:-1]] = marker
+    paths = sorted(locations, key=len, reverse=True)
+    if not digest:
+        for location in paths:
+            text = text.replace(location, locations[location])
+        return text
+
+    # Escape every literal '<' in the same pass so inserted markers are never
+    # escaped. Match the longest path first and leave longer names intact.
+    patterns = [re.escape(path) + r"(?![\w.-])" for path in paths]
+    patterns.append("<")
+    return re.sub("|".join(patterns), lambda match: locations.get(match.group(), "<<"), text)
 
 
 def _resolve_compose(words: list[str], environment: dict[str, str], cwd: str | None,

@@ -593,10 +593,16 @@ rereview and every other stage role share the identity (#500). A change of any p
 For JSON output, `config_sha256` covers the entire resolved model with sorted
 object keys and the original list order. It ignores the absolute checkout and
 `$TMPDIR` prefixes but keeps the remaining paths, including build contexts,
-bind sources and any resolved env-file paths. It replaces a project name
-matching the Compose project directory and the corresponding generated
-`project_key` names of networks, volumes, configs and secrets with a fixed
-project marker (#575). Explicit `-p`, `--project-name` and
+bind sources and any resolved env-file paths. A checkout path in a command
+also matches before punctuation such as the semicolon in `cd ${PWD}; make`.
+Letters, digits, underscores, dots and hyphens continue a name, so a sibling
+such as `clone-backup` keeps its full path when the checkout is `clone`.
+The digest distinguishes literal `<checkout>` and `<tmpdir>` text from paths,
+including paths immediately after a shell redirection operator.
+
+The digest replaces a project name matching the Compose project directory
+and the generated `project_key` names of networks, volumes, configs and secrets
+with a fixed project marker (#575). Explicit `-p`, `--project-name` and
 `COMPOSE_PROJECT_NAME` settings retain their names. Compose JSON does not
 distinguish a file-level name equal to the directory default from that default.
 External resource names, service commands, images, privileges, mount targets,

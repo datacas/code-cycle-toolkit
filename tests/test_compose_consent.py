@@ -454,6 +454,41 @@ class IdentityTests(ComposeConsentCase):
                 self.assertNotEqual(request["config_sha256"], changed["config_sha256"])
                 self.assertFalse(self.allowed(broker=broker))
 
+    def test_ac575_literal_markers_do_not_grant_redirects(self):
+        for marker, path in (("<checkout>", "SRC"), ("<tmpdir>", self.tmpdir)):
+            with self.subTest(marker=marker):
+                self.write(self.clone, {"services": {"backend-test": {"command": [f"cat {marker}/x"]}}})
+                request, broker = self.request()
+                self.answer(request, broker)
+                self.write(self.clone, {"services": {"backend-test": {"command": [f"cat <{path}/x"]}}})
+                changed, _ = self.request()
+                self.assertNotEqual(request["config_sha256"], changed["config_sha256"])
+                self.assertFalse(self.allowed(broker=broker))
+
+    def test_ac575_command_path_boundaries(self):
+        other = self.make_clone("clone-b")
+        for command in ("cd SRC; make", "cd 'SRC'", "(cd SRC)", "test SRC=value"):
+            with self.subTest(command=command):
+                config = {"services": {"backend-test": {"command": ["sh", "-c", command]}}}
+                self.write(self.clone, config)
+                request, broker = self.request()
+                self.answer(request, broker)
+                self.write(other, config)
+                changed, _ = self.request(cwd=other)
+                self.assertEqual(request["config_sha256"], changed["config_sha256"])
+                self.assertTrue(self.allowed(cwd=other, broker=broker))
+
+    def test_ac575_longer_path_names_keep_their_identity(self):
+        other = self.make_clone("clone-b")
+        for suffix in ("2", "_copy", ".backup", "-other"):
+            with self.subTest(suffix=suffix):
+                config = {"services": {"backend-test": {"command": ["cat", f"SRC{suffix}/x"]}}}
+                self.write(self.clone, config)
+                self.write(other, config)
+                request, _ = self.request()
+                changed, _ = self.request(cwd=other)
+                self.assertNotEqual(request["config_sha256"], changed["config_sha256"])
+
     def test_ac575_only_generated_names_are_normalized(self):
         project = self.clone.name
         config = {"name": project, "services": {"backend-test": {"command": [project]}},
