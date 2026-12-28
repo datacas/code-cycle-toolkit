@@ -271,6 +271,9 @@ two gates side by side (#399):
 - CI is read **once**, without waiting, for the head of the latest trusted clean
   review receipt, and only where this cycle has a gate. A read this run already
   made of that SHA is reused.
+- A head whose checks this run's gate already passed, including a confirmed
+  [manual rereview](#manual-rereview) under either policy, is
+  reported with that read, so neither a skip reason nor the receipt applies.
 - `ci` is a [gate result](#the-ci-gate): pending checks are `CI_PENDING`, an
   unavailable provider is `CI_UNREADABLE`, and a head that moved is
   `CI_HEAD_MOVED`, shown with the new head. None of them changes the stop.

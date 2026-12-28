@@ -155,9 +155,13 @@ class ReviewGate:
         """
         if self.state.change_request_id is None:
             return None
-        head, role, skipped = None, None, self.ci_gate_skip_reason()
-        if skipped is None:
-            head, role, skipped = self.reviewed_head_on_record()
+        # A head this run already gated needs no skip reason or receipt: a manual
+        # rereview is gated under either policy and its receipt is not reusable.
+        head, role, skipped = self.state.approved_head, None, None
+        if head is None:
+            skipped = self.ci_gate_skip_reason()
+            if skipped is None:
+                head, role, skipped = self.reviewed_head_on_record()
         ci: dict[str, Any] = {"status": "not_read", "reason": skipped}
         if head is not None:
             try:
@@ -302,6 +306,7 @@ class ReviewGate:
                 return self.stop(
                     f"the checks of {head[:12]} passed, but the clean {role}'s receipt "
                     f"no longer holds: {problem}", "BLOCKED", reported=reported)
+            self.state.approved_head = head
             return "approved", result
         if result.status == self.api.ci_gate.CI_HEAD_MOVED:
             return "moved", result

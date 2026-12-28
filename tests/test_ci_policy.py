@@ -1213,6 +1213,8 @@ class ResumeTests(ParallelTestCase):
                 if result == "pass":
                     self.assertIsNone(report.gates)
                 else:
+                    # A failed check leaves nothing pending; the record still has both.
+                    self.assertEqual(report.gates, report.decisions_record()["gates"])
                     self.assertEqual(gate.CI_PASSED, report.gates["ci"]["status"])
                     self.assertEqual(["configured-test"], report.gates["unresolved_checks"])
                     self.assertEqual("failed" if result == "fail" else "not_verified",

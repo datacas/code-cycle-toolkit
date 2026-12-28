@@ -1124,17 +1124,26 @@ class CycleReport:
         return "\n".join(lines)
 
     def decisions_record(self) -> dict | None:
-        """What a stopped issue review needs decided, in full, or None.
+        """What a stopped cycle needs decided, in full, or None.
 
         The report shows only the first question. This is the rest: every
         question in asking order and the findings and uncertainties behind
         them, for whoever asks the next question or shows the details on
-        request. It holds the stage's untrusted prose, never instructions.
+        request. A stop local verification capped also records its `gates`,
+        whether or not a check is pending. It holds the stage's untrusted prose,
+        never instructions.
         """
-        if self.pending_verification:
-            return {"repo": self.repo_id, "task": self.task_id, "status": self.status,
-                    "questions": self.verification_questions, "pending_verification": self.pending_verification,
-                    "gates": self.gates, "journal": self.journal_explanation}
+        if self.gates is not None or self.pending_verification:
+            record = {"repo": self.repo_id, "task": self.task_id, "status": self.status,
+                      "stop_reason": self.stop_reason,
+                      "questions": [*self.verification_questions,
+                                    *(request.question for request in self.permission_requests)],
+                      "pending_verification": self.pending_verification,
+                      "gates": self.gates, "journal": self.journal_explanation}
+            if self.permission_requests:
+                record["decisions"] = len(self.permission_requests)
+                record["permissions"] = [request.record() for request in self.permission_requests]
+            return record
         if self.journal_explanation is not None and not self.permission_requests and self.readiness is None:
             return self.journal_explanation
         if self.permission_requests:
