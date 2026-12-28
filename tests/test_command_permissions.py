@@ -1084,14 +1084,13 @@ class BlockedReconciliationTests(unittest.TestCase):
         self.assertEqual("unverified", payload["tests"]["checks"][0]["result"])
         self.assertEqual("not_verified", payload["tests"]["conclusion"])
 
-    def test_a_role_that_does_not_publish_is_never_reconciled(self):
-        # REV-001: only `implement` and `resolve` have a published state to verify.
+    def test_a_completion_claim_without_role_evidence_is_never_reconciled(self):
         for role, completed in (("review", "REVIEW_PASSED_AWAITING_CI"), ("rereview", "REVIEW_PASSED_AWAITING_CI"),
                                 ("verify", "VERIFIED"), ("issue_review", "NEEDS_REFINEMENT")):
             with self.subTest(role=role):
                 payload, records = self.settle([self.bash("pwd")], published(), role=role, completed=completed)
                 self.assertEqual("BLOCKED", payload["status"])
-                self.assertNotIn("reconciliation", payload)
+                self.assertFalse(payload.get("reconciliation", {}).get("reconciled"))
                 self.assertEqual(cp.AUXILIARY_DENIAL, records[0]["class"])
 
     def test_a_chained_command_is_not_classified_by_its_first_part(self):

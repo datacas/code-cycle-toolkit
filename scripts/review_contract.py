@@ -1050,6 +1050,7 @@ def next_finding_id(record: ReviewRecord | Iterable[Finding]) -> str:
 
 def prepare_runtime_review(
     prior: ReviewRecord, payload: dict, receipt: dict, run: RunLine,
+    *, reconciliation: dict | None = None,
 ) -> tuple[dict, str]:
     """Assign persistent identities and publish a complete snapshot.
 
@@ -1138,6 +1139,13 @@ def prepare_runtime_review(
     for finding in findings.values():
         lines += [format_finding_header(finding), paths.get(finding.id, ""),
                   details.get(finding.id, "Carried forward from earlier review."), ""]
+    if reconciliation and reconciliation.get("reconciled"):
+        lines += [f"Reported {reconciliation['original_status']}. "
+                  f"Effective verdict {status} ({reconciliation['provenance']}).", ""]
+        warnings = [item["command"] for item in reconciliation["denials"]]
+        lines += ["Refused optional reads", "", "```json",
+                  json.dumps(warnings, ensure_ascii=True).replace("<", "\\u003c"), "```"]
+        lines.append("")
     verification = {key: payload[key] for key in ("tests", "checks", "security_audit_ran")
                     if key in payload}
     if verification:

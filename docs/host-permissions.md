@@ -1112,6 +1112,23 @@ refusal in such a run, not only `--detach` (#464):
 
 An attended run asks as before, and records no `unattended_denial`.
 
+### Review refusals (#577)
+
+An optional read such as a comment URL lookup is a warning once the review
+has complete evidence. The runtime keeps the refusal in the journal and
+creates no pending decision for it. This applies to both review roles, even
+when the agent reported a stopped status. See the
+[review evidence rules](role-workspace-policy.md#review-refusals-577).
+
+A refused operation the verdict depends on, including a required check,
+keeps `permission_required` and names the command. An uncertain operation
+cannot establish completion. A refusal never grants access or supplies
+verification evidence.
+
+An already declined configured check retains its existing verification
+outcome. The runtime records the check as unverified and names it in the
+verification stop without asking for the same decision again.
+
 **The cause of a `BLOCKED` stage.** A refused command is not assumed to be why
 a stage ended. The stop names the cause the runtime verified, apart from the
 refusals: the missing completion evidence, a failed publication check, or the

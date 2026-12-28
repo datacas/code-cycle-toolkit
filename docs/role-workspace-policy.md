@@ -275,6 +275,23 @@ existing CI-gate conflict and head checks still decide whether to continue.
 Updating the cycle branch and revalidating against a new base belongs to #426;
 this classifier does not waive an existing requirement to refresh verification.
 
+### Review refusals (#577)
+
+For `review` and `rereview`, the runtime examines all refusals together when
+the stage reports `BLOCKED`, `FAILED` or `failed`. Recovery requires a full
+matching `head_sha` and `reviewed_head_sha`, readable findings with explicit
+approval flags, an empty `blocking_findings` list and no open blocker.
+Rereview supplies both `verified_findings` and `new_findings`. The runtime
+checks the prior findings and the current change request before publication.
+An unresolved question, pending publication, environment blocker, required
+check without a pass or failed check prevents recovery.
+
+Only optional reads qualify. The journal and runtime review summary record the
+original status, effective verdict, `explicit` or `inferred` provenance and
+the refused reads. A clean verdict still requires the normal publication,
+security and verification checks. Under `parallel` the CI gate checks the
+reviewed head. Under `strict` an awaiting-CI claim is incompatible.
+
 ### A publishing stage that stopped after a verified publication (#364, #523)
 
 #261 verifies that a successful stage broke no publication invariant. The

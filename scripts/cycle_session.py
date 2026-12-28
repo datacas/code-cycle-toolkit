@@ -414,14 +414,20 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                              f"(rule {item.get('rule')}, operation {item.get('operation')})"
                              for item in denials),
             correlation={"original_status": record.get("original_status"),
+                         **({"provenance": record["provenance"]} if "provenance" in record else {}),
                          "completed_status": record.get("completed_status"),
                          "local_head": shas.get("local"), "remote_head": shas.get("remote"),
                          "pull_request_head": shas.get("pull_request"),
                          "reported_head": shas.get("reported"),
                          "denial_classes": ",".join(sorted({str(item.get("class")) for item in denials}))})
         if reconciled:
-            self.report.note(f"  reconciled  the {role} stage reported BLOCKED but "
+            self.report.note(f"  reconciled  the {role} stage reported {record.get('original_status')} but "
                              f"{record.get('completed_status')} is verified: {record.get('reason')}")
+            if "provenance" in record:
+                for item in denials:
+                    warning = f"refused optional read: {self.api.readable(item['command'], 300)}"
+                    self.report.note(f"  warning  {warning}")
+                    self.report.stage_details[-1].warnings.append(warning)
 
     def stop(self, because: str, status: str = "HUMAN_INTERVENTION",
              reported: Reported | None = None, *,

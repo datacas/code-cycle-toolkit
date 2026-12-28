@@ -678,6 +678,11 @@ def classify_denials(records: list[dict[str, Any]], payload: dict[str, Any] | No
                      **evidence: Any) -> list[dict[str, Any]]:
     for record in records:
         record["class"], record["why"] = classify_denial(record, payload, **evidence)
+        if (record.get("stage") in {"review", "rereview"} and record["class"] == AUXILIARY_DENIAL
+                and not str(record["tool"]).startswith(MCP_TOOL_PREFIX)
+                and not (record["tool"] == "Bash" and
+                         (record.get("inspection") or _shell_kind(record["command"]) == "read_only"))):
+            record.update({"class": UNKNOWN_DENIAL, "why": "the operation is not a proven read"})
         # TMPDIR is classification input, not a durable permission artifact.
         record.pop("tmpdir", None)
         record.pop("inspection", None)
@@ -784,10 +789,81 @@ def _reconcile_blocked(payload: dict[str, Any], role: str, completed: frozenset[
     payload["reconciliation"] = record
 
 
+def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, Any]],
+                    verification: Any) -> str | None:
+    """Only a complete clean review can dispense with refused reads (#577)."""
+    from run_cycle import clean_review_problem
+    from verification_plan import normalize_tests
+
+    for item in denials:
+        if item["class"] != AUXILIARY_DENIAL or item.get("tool") != "Bash":
+            return f"review depends on refused operation: {item['command']}"
+    if (has_open_questions(payload) or payload.get("publication_pending")
+            or payload.get("environment_blocker") or payload.get("essential_permission")
+            or payload.get("stop_reason") or payload.get("agent_essential_permission")
+            or payload.get("agent_stop_reason")):
+        return "the review reports an unresolved blocker"
+    problem = clean_review_problem(payload, role)
+    if problem:
+        return problem
+    keys = ("findings",) if role == "review" else ("verified_findings", "new_findings")
+    if any(key not in payload for key in keys):
+        return "the review is missing a finding list"
+    findings = [item for key in keys for item in payload[key]]
+    if (len({item["id"] for item in findings}) != len(findings)
+            or any(not isinstance(item.get("blocks_approval"), bool) for item in findings)):
+        return "the review has ambiguous findings"
+    tests = payload.get("tests", {})
+    if (not isinstance(tests, dict) or tests.get("conclusion") in ("failed", "not_verified")
+            or tests.get("passed") is False):
+        return "verification is incomplete"
+    checks = tests.get("checks", [])
+    if not isinstance(checks, list) or any(
+            not isinstance(check, dict) or check.get("result") == "fail"
+            or ((check.get("required") is not False or check.get("criteria"))
+                and check.get("result") != "pass") for check in checks):
+        return "a required check is incomplete"
+    if verification is not None or tests.get("version") == 2:
+        head = payload["head_sha"]
+        if tests:
+            try:
+                normalized, verification = normalize_tests(tests, head, plan=verification)
+                if normalized.get("conclusion") in ("failed", "not_verified"):
+                    return "verification is incomplete"
+            except (ValueError, TypeError, KeyError, AttributeError):
+                return "the verification report is invalid"
+        if verification is not None and any(check.required and verification.current(check.id, head) != "pass"
+               for check in verification.checks):
+            return "a frozen required check is incomplete"
+    return None
+
+
+def _reconcile_review(payload: dict[str, Any], role: str, denials: list[dict[str, Any]],
+                      ci_policy: str, verification: Any) -> None:
+    if "reconciliation" in payload:
+        return
+    claimed = payload.get("completed_status")
+    inferred = "completed_status" not in payload
+    if inferred:
+        claimed = "REVIEW_PASSED_AWAITING_CI" if ci_policy == "parallel" else "APPROVED"
+    reason = _review_problem(payload, role, denials, verification)
+    if reason is None and claimed != "APPROVED" and not (
+            ci_policy == "parallel" and claimed == "REVIEW_PASSED_AWAITING_CI"):
+        reason = "the claimed verdict is incompatible with a clean review and the CI policy"
+    record = dict(original_status=payload["status"], completed_status=claimed,
+                  provenance="inferred" if inferred else "explicit",
+                  denials=[_compact(item) for item in denials], reconciled=reason is None,
+                  reason=reason or "the clean review is complete and every refusal was an optional read")
+    payload["reconciliation"] = record
+    if reason is None:
+        payload["status"] = claimed
+
+
 def reconcile_result(spoken: str, blocker: dict[str, Any], answer: str | None, role: str, *,
                      denials: list[dict[str, Any]] | None = None,
                      publication: dict[str, Any] | None = None,
-                     configured_checks: tuple[str, ...] = ()) -> tuple[str, bool]:
+                     configured_checks: tuple[str, ...] = (), ci_policy: str = "strict",
+                     verification: Any = None) -> tuple[str, bool]:
     """Use structured evidence to distinguish an essential denial from inspection.
 
     Completion claims still pass the runtime's normal publication/effect guards.
@@ -833,16 +909,18 @@ def reconcile_result(spoken: str, blocker: dict[str, Any], answer: str | None, r
     # The classes that stop a stage whatever it reports. The agent's
     # `essential: false` can never downgrade them.
     hard = own_class in {ESSENTIAL_PERMISSION, ENVIRONMENT_BLOCKER}
-    # Only a publishing role has a published state the runtime can verify. Any
-    # other role keeps the #409 behaviour: its refusals are recorded, but a
-    # `BLOCKED` result is never completed from them (#364).
+    # Publishing roles need matching observed heads. Reviews have their own
+    # evidence contract and must still pass the normal publication gates.
     classified = denials is not None and role in PUBLISHING_ROLES
     stopped = payload.get("status") in {"BLOCKED", "FAILED", "failed"}
+    reviewing = role in {"review", "rereview"} and denials is not None
     if configured:
         # A configured check the person declines is recorded unverified; it
         # never stops the cycle by itself (#398, #414): the final state names
         # it. Its mandatory-check class therefore does not make it hard.
         essential = False
+    elif reviewing:
+        essential = hard or (stopped and own_class != AUXILIARY_DENIAL)
     elif classified:
         # A stage that reports a completed status is not stopped by a refusal
         # that is not hard; a stage that does not stays stopped until the
@@ -872,7 +950,11 @@ def reconcile_result(spoken: str, blocker: dict[str, Any], answer: str | None, r
             affected.append(check.get("id"))
     if affected:
         payload["tests"].update(conclusion="not_verified", passed=False)
-    if answer == "deny" and essential:
+    if denials and reviewing and stopped and not configured:
+        _reconcile_review(payload, role, denials, ci_policy, verification)
+        essential = essential or (not payload["reconciliation"]["reconciled"]
+                                  and all(item["class"] == AUXILIARY_DENIAL for item in denials))
+    elif answer == "deny" and essential:
         payload.update(status="BLOCKED", stop_reason="HUMAN_INTERVENTION",
                        essential_permission=blocker["resource"])
     elif classified:
