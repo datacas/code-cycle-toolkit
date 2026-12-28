@@ -590,6 +590,22 @@ and the resolved configuration; the prefixes themselves stay, so a command with
 `DOCKER_HOST`, `COMPOSE_FILE` or `LD_PRELOAD` is another command. Review and
 rereview and every other stage role share the identity (#500). A change of any part asks again.
 
+For JSON output, `config_sha256` covers the entire resolved model with sorted
+object keys and the original list order. It ignores the absolute checkout and
+`$TMPDIR` prefixes but keeps the remaining paths, including build contexts,
+bind sources and any resolved env-file paths. It replaces a project name
+matching the Compose project directory and the corresponding generated
+`project_key` names of networks, volumes, configs and secrets with a fixed
+project marker (#575). Explicit `-p`, `--project-name` and
+`COMPOSE_PROJECT_NAME` settings retain their names. Compose JSON does not
+distinguish a file-level name equal to the directory default from that default.
+External resource names, service commands, images, privileges, mount targets,
+relative paths and resolved environment values still affect the hash. A grant
+from an earlier review therefore works in a fresh clone with the same model.
+Older grants with a different digest require a new answer. For non-JSON output
+the hook hashes the text with location prefixes normalized and reports that
+it could not inspect mounts or privileges.
+
 The hook resolves the configuration on the host before anyone answers, so the
 command chooses nothing it executes: the hook always runs its own `docker` from
 its own `PATH`, never the command's first word, and drops prefixes such as

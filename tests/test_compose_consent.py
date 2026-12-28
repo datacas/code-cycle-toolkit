@@ -403,6 +403,72 @@ class FirstConsentTests(ComposeConsentCase):
 
 
 class IdentityTests(ComposeConsentCase):
+    def test_ac575_same_commit_reuses_review_grant_in_fresh_clones(self):
+        config = {"services": {"backend-test": {
+            "image": "python:3.12", "build": {"context": "SRC"},
+            "volumes": [{"type": "bind", "source": "SRC/src", "target": "/app"}],
+        }}}
+        source = self.root / "source"
+        source.mkdir()
+        self.write(source, config)
+        git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org"]
+        for args in (["init"], ["add", "docker-compose-local.yml"], ["commit", "-m", "fixture"]):
+            subprocess.run([*git, *args], cwd=source, check=True, capture_output=True)
+
+        def resolved(arguments, cwd, env, timeout):
+            result = fake_run(arguments, cwd, env, timeout)
+            project = Path(cwd).name
+            data = json.loads(result.stdout)
+            data.update(name=project, networks={"default": {"name": project + "_default"}},
+                        volumes={"cache": {"name": project + "_cache"}})
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(data), "")
+
+        with patch.object(sp, "COMPOSE_RUN", side_effect=resolved):
+            clones = [self.root / name for name in ("review-one", "review-two", "review-three")]
+            for clone in clones:
+                subprocess.run([*git, "clone", str(source), str(clone)], check=True, capture_output=True)
+            request, broker = self.request(cwd=clones[0])
+            self.answer(request, broker)
+            for role, clone in zip(("review", "rereview"), clones[1:]):
+                policy = self.policy(role, tmpdir=self.make_tmpdir())
+                current, _ = self.request(policy=policy, cwd=clone)
+                self.assertEqual(request["config_sha256"], current["config_sha256"])
+                self.assertTrue(self.allowed(policy=policy, cwd=clone, role=role))
+
+    def test_ac575_service_changes_invalidate_grant(self):
+        config = {"name": self.clone.name, "services": {"backend-test": {
+            "image": "python:3.12", "command": ["pytest"], "privileged": False,
+            "volumes": [{"type": "bind", "source": "SRC/src", "target": "/app"}],
+        }}}
+        self.write(self.clone, config)
+        request, broker = self.request()
+        self.answer(request, broker)
+        for field, value in (("image", "python:3.13"), ("command", [self.clone.name]),
+                             ("privileged", True), ("volumes", [
+                                 {"type": "bind", "source": "SRC/other", "target": "/app"}]),
+                             ("volumes", [{"type": "bind", "source": "<checkout>/src", "target": "/app"}])):
+            with self.subTest(field=field):
+                service = {**config["services"]["backend-test"], field: value}
+                self.write(self.clone, {**config, "services": {"backend-test": service}})
+                changed, _ = self.request()
+                self.assertNotEqual(request["config_sha256"], changed["config_sha256"])
+                self.assertFalse(self.allowed(broker=broker))
+
+    def test_ac575_only_generated_names_are_normalized(self):
+        project = self.clone.name
+        config = {"name": project, "services": {"backend-test": {"command": [project]}},
+                  "networks": {"default": {"name": project + "_default"}},
+                  "volumes": {"cache": {"name": project + "_cache", "external": True}}}
+        base = ["docker", "compose", "config"]
+        for options, env in ((["-p", project], {}), ([], {"COMPOSE_PROJECT_NAME": project})):
+            explicit = json.loads(json.dumps(config))
+            sp._normalize_compose_project(explicit, [*base[:-1], *options, "config"], env, str(self.clone))
+            self.assertEqual(config, explicit)
+        sp._normalize_compose_project(config, base, {}, str(self.clone))
+        self.assertEqual("<project>_default", config["networks"]["default"]["name"])
+        self.assertEqual(project + "_cache", config["volumes"]["cache"]["name"])
+        self.assertEqual([project], config["services"]["backend-test"]["command"])
+
     def test_ac3_choice_persists_across_cycles_and_is_repository_scoped(self):
         request, broker = self.request(broker=self.broker(cycle_id="one", task_id="398"))
         self.answer(request, broker)
