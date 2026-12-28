@@ -3,9 +3,31 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import sys
+import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+
+def isolate_current_directory(case: unittest.TestCase, parent: Path) -> None:
+    """Run one test in a repository of its own, under the temporary `parent`.
+
+    A dispatch without `cwd` uses the current directory, and read-only stages
+    fingerprint it. Modules run in parallel against one checkout, so a driver
+    test left there fails whenever anything else writes to it.
+    """
+    checkout = parent / "current"
+    checkout.mkdir()
+    for args in (("init", "-q", "-b", "main"),
+                 ("-c", "user.name=Test", "-c", "user.email=t@example.com",
+                  "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"),
+                 ("remote", "add", "origin", "https://github.com/owner/api.git")):
+        subprocess.run(["git", "-C", str(checkout), *args], check=True, capture_output=True)
+    # Cleanups run last-in first-out: leave the directory before it is removed.
+    case.addCleanup(os.chdir, os.getcwd())
+    os.chdir(checkout)
 
 
 _HOST_PREFIXES = ("HERDR_", "CODEX_", "CLAUDE_", "ORCA_")

@@ -42,7 +42,7 @@ import run_cycle as rc  # noqa: E402
 import stats  # noqa: E402
 import telemetry as tm  # noqa: E402
 from test_cycle import ScriptedAdapter  # noqa: E402
-from test_support import isolate_host_environment  # noqa: E402
+from test_support import isolate_current_directory, isolate_host_environment  # noqa: E402
 
 
 _restore_host_environment = None
@@ -180,6 +180,7 @@ class RunCycleTestCase(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"CODE_CYCLE_HOME": str(self.home)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        isolate_current_directory(self, Path(temporary.name))
 
     def run_cycle(self, implementer, reviewer, **kw):
         telemetry = kw.pop("telemetry", self.store)
