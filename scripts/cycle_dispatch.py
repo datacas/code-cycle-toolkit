@@ -18,7 +18,8 @@ from prepared_publication import (
     awaiting_upload, latest_preparation, matches_checkout, verified_candidate,
 )
 from review_contract import (
-    ModelSpec, RunLine, prepare_runtime_review, recover_comment_history,
+    ModelSpec, RunLine, plan_digest_contract_failure, prepare_runtime_review,
+    recover_comment_history,
 )
 if TYPE_CHECKING:
     from .run_cycle import CycleReport, Reported, StageOutcome, StagePolicy
@@ -346,6 +347,15 @@ class StageDispatch:
                 # Assisted repair requires this proof; absent storage stays manual.
                 pass
         reported = self.api.read_structured_result(outcome.result)
+        contract_failure = plan_digest_contract_failure(reported.payload)
+        if contract_failure is not None:
+            reported = self.api.Reported(
+                present=reported.present, status="BLOCKED", payload=contract_failure,
+                runtime=reported.runtime)
+            self.journal.record(
+                "stage_result", role=role, stage_seq=self.recorder.stage_seq,
+                attempt_id=attempt_id, component="contract_validation", status="failed",
+                reason=contract_failure["reason"])
         if role not in self.api.PUBLISHING_ROLES and outcome.result is not None:
             audit = outcome.result.artifacts.get("publication_audit")
             if isinstance(audit, dict):

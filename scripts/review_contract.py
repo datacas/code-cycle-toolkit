@@ -185,6 +185,34 @@ def _check_receipt(value: object) -> dict:
     return value
 
 
+def plan_digest_contract_failure(payload: object) -> dict | None:
+    """Convert an unanswerable plan-digest question into a contract failure.
+
+    The digest is runtime-owned data. A stage may report a contract failure,
+    but must never ask a person to reconstruct or supply the value.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("questions"), list):
+        return None
+    for question in payload["questions"]:
+        if not isinstance(question, dict):
+            continue
+        text = " ".join(str(question.get(key, "")) for key in ("prompt", "options"))
+        normalized = re.sub(r"[^a-z0-9]+", " ", text.casefold())
+        mentions_plan = "plan" in normalized or "execution plan" in normalized
+        mentions_digest = "digest" in normalized or "sha256" in normalized
+        asks_for_value = any(term in normalized for term in (
+            "correct", "provide", "supply", "enter", "64 character", "64 hex", "what is"))
+        if mentions_plan and mentions_digest and asks_for_value:
+            reason = (
+                "runtime contract failure: the stage asked a person to supply or correct "
+                "the execution-plan digest; the runtime owns that value"
+            )
+            failure = {key: value for key, value in payload.items() if key != "questions"}
+            failure.update(status="BLOCKED", reason=reason)
+            return failure
+    return None
+
+
 def read_stage_evidence(text: str) -> tuple[list[dict], list[MalformedReceipt]]:
     """Read every receipt of a comment on its own (#438).
 

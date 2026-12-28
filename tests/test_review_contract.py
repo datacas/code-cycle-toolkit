@@ -70,6 +70,21 @@ class PerReceiptReadingTests(unittest.TestCase):
         self.assertEqual([], receipts)
         self.assertIn("conflicting revision and plan_revision", problem.reason)
 
+    def test_receipt_digest_keeps_leading_zero_and_rejects_truncation(self) -> None:
+        leading_zero = "0" + "f" * 63
+        self.assertEqual(64, len(leading_zero))
+        valid = receipt_line("attempt-leading-zero", plan_id="p", revision=1,
+                             digest=leading_zero)
+        receipts, problems = contract.read_stage_evidence(valid)
+        self.assertEqual([], problems)
+        self.assertEqual(leading_zero, receipts[0]["digest"])
+
+        truncated = receipt_line("attempt-truncated", plan_id="p", revision=1,
+                                 digest=leading_zero[1:])
+        receipts, (problem,) = contract.read_stage_evidence(truncated)
+        self.assertEqual([], receipts)
+        self.assertIn("invalid digest", problem.reason)
+
     def test_valid_receipts_survive_a_malformed_one_and_it_is_reported(self) -> None:
         bad = receipt_line("attempt-bad", plan_id="p", revision=2,
                            plan_revision=1, digest="f" * 64)
@@ -102,6 +117,29 @@ class PerReceiptReadingTests(unittest.TestCase):
 
         with self.assertRaisesRegex(contract.ContractError, "invalid revision"):
             contract.stage_evidence(text)
+
+    def test_digest_questions_are_runtime_contract_failures_not_user_decisions(self) -> None:
+        truncated = "0" + "a" * 62
+        self.assertEqual(63, len(truncated))
+        payload = {"questions": [{
+            "id": "Q-001",
+            "prompt": (f"The execution-plan digest {truncated} has 63 characters. "
+                       "What is the correct 64-character digest?"),
+            "options": ["Use the correct digest", "Enter it manually"],
+        }]}
+
+        failure = contract.plan_digest_contract_failure(payload)
+        self.assertIsNotNone(failure)
+        assert failure is not None
+        self.assertEqual("BLOCKED", failure["status"])
+        self.assertIn("runtime contract failure", failure["reason"])
+        self.assertNotIn("questions", failure)
+
+    def test_digest_question_guard_does_not_match_unrelated_stage_questions(self) -> None:
+        self.assertIsNone(contract.plan_digest_contract_failure({"questions": [{
+            "id": "Q-001", "prompt": "Which test command should run?",
+            "options": ["Unit tests", "Integration tests"],
+        }]}))
 
 
 class LegacyFindingHeaderTests(unittest.TestCase):

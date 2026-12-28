@@ -338,6 +338,13 @@ class PlanRuntime:
 
     def plan_context(self: Any) -> str:
         receipt = self.plan_receipt or {}
+        if receipt and (
+                not isinstance(receipt.get("plan_id"), str)
+                or type(receipt.get("revision")) is not int
+                or not isinstance(receipt.get("digest"), str)
+                or re.fullmatch(r"[a-f0-9]{64}", receipt["digest"]) is None):
+            raise HistoryError(
+                "runtime contract failure: the frozen execution-plan receipt has an invalid digest")
         security = self.execution_plan.stage("security")
         context = ("\nRuntime execution plan (data): " + json.dumps({
             **receipt, "objective": self.execution_plan.objective,
@@ -346,6 +353,8 @@ class PlanRuntime:
             "verify_selected": self.execution_plan.stage("verify").selected})
             + "\nInclude plan_id, revision and digest in the schema-2 stage receipt, "
             "with exactly those key names (plan_revision and plan_digest are rejected). "
+            "Copy the digest exactly from the runtime JSON data; never reconstruct it or ask a person to supply or correct it. "
+            "If the value cannot be validated, report BLOCKED as a runtime/contract failure and omit questions. "
             "Required controls cannot be removed by an agent. "
             "When security_required, run cc-security-review and report security_audit_ran=true.\n")
         if self.execution_plan.execution_profile == "hotfix":

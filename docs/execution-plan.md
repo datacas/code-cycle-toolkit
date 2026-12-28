@@ -212,6 +212,11 @@ persisted. Canonical JSON uses sorted keys, compact
 separators and ASCII escaping; its SHA-256 is `digest`. Every stage receives
 `plan_id`, `revision` and `digest` for its schema-2 receipt. A receipt supplements
 the existing attempt, head and `REV-*` contracts; it grants no execution rights.
+The runtime validates its frozen digest as 64 lowercase hexadecimal characters
+before dispatch and supplies that exact value as data. Stages copy it verbatim;
+they must not reconstruct it or ask a person to supply or correct it. A malformed
+reported digest is a runtime/contract failure, not a user decision, and the
+runtime removes any question that asks for a replacement value.
 Receipt parsing accepts the documented fallback aliases `plan_revision` and
 `plan_digest`, moves them to `revision` and `digest`, and keeps their reported
 values under `normalization.original`. If an alias and canonical field disagree,
