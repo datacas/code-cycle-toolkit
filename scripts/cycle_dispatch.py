@@ -1311,6 +1311,8 @@ class StageDispatch:
             return reported, self.stop(because,
                                   "BLOCKED" if (reported.payload or {}).get("publication_pending") is True
                                   else self.api.UNRESOLVED_END, reported=reported,
+                                  stop_reason=("permission_required" if refusal_is_cause and
+                                               role in {"review", "rereview"} else "stage_not_completed"),
                                   refusals_are_warnings=bool(cause) and not refusal_is_cause)
         reconciled = (reported.runtime or {}).get("reconciliation")
         self.record_resume_point(

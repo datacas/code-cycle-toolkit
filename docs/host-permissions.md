@@ -1114,11 +1114,14 @@ An attended run asks as before, and records no `unattended_denial`.
 
 ### Review refusals (#577)
 
-An optional read such as a comment URL lookup is a warning once the review
-has complete evidence. The runtime keeps the refusal in the journal and
-creates no pending decision for it. This applies to both review roles, even
-when the agent reported a stopped status. See the
+An optional read such as a comment URL lookup or a refused `Read` tool call
+is a warning once the review has complete evidence. The runtime keeps the
+refusal in the journal and creates no pending decision for it. This applies
+to both review roles, even when the agent reported a stopped status. See the
 [review evidence rules](role-workspace-policy.md#review-refusals-577).
+Incidental inherited MCP refusals remain recorded host limits. A command
+that can execute another program or write output, such as `env command`,
+`rg --pre` or `sort -o`, cannot qualify as an optional read.
 
 A refused operation the verdict depends on, including a required check,
 keeps `permission_required` and names the command. An uncertain operation

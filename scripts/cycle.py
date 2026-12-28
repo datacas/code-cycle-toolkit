@@ -1536,6 +1536,16 @@ class CycleRecorder:
                 refused = grantable.get(record["command"]) or next(
                     (item for item in grantable.values()
                      if record["target"] and item["command"].endswith(record["target"])), None)
+                # A verify prefix also matches exploratory variants. A finished
+                # review can publish its verdict without retrying a variant.
+                # Exact configured and frozen checks keep their consent path.
+                if (reviewing and refused and refused.get("check")
+                        and payload.get("status") in {*completion_statuses().get(run.role, ()),
+                                                      "REVIEW_PASSED_AWAITING_CI"}
+                        and not any(same_command(record["command"], command)
+                                    for command in command_policy.verification_commands)
+                        and not any(same_command(record["command"], check.command) for check in frozen)):
+                    refused = {key: value for key, value in refused.items() if key != "check"}
                 denied = refused is not None and refused["resource"] in attempt.denied_before
                 spoken, essential = reconcile_result(
                     result.agent_output,

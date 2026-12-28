@@ -309,7 +309,7 @@ _INTERPRETERS = frozenset({"python", "python3", "node", "ruby", "perl"})
 _LINE_SEPARATORS = {"|", "||", "&&", ";", "&", ";;"}
 
 
-def _shell_kind(command: str, tmpdir: str | None = None) -> str:
+def _shell_kind(command: str, tmpdir: str | None = None, *, review: bool = False) -> str:
     """What a refused shell command would have done, from its text alone.
 
     One of `read_only`, `interpreter`, `push`, `pr_create`, `pr_edit`, `commit`,
@@ -355,7 +355,7 @@ def _shell_kind(command: str, tmpdir: str | None = None) -> str:
         if words[:1] == ["rtk"]:
             words = words[2:] if words[1:2] == ["proxy"] else words[1:]
         if words:
-            kinds.append(_word_kind(words, tmpdir))
+            kinds.append(_word_kind(words, tmpdir, review=review))
     kinds = [kind for kind in kinds if kind != "read_only"]
     if kinds and all(kind == "tmpdir_write" for kind in kinds):
         return "tmpdir_write"
@@ -385,8 +385,24 @@ def _tmpdir_target(raw: str, tmpdir: str | None) -> bool:
         return False
 
 
-def _word_kind(words: list[str], tmpdir: str | None = None) -> str:
+def _word_kind(words: list[str], tmpdir: str | None = None, *, review: bool = False) -> str:
     program = Path(words[0]).name
+    if review:
+        # A refused command must be a proven read in every segment. Options
+        # can be attached, clustered or abbreviated (e.g. sort -roFILE).
+        args = words[1:]
+        if program == "env" and args:
+            return "unknown"
+        if program == "sort" and any(
+                (arg.startswith("--") and "--output".startswith(arg.partition("=")[0]))
+                or (arg.startswith("-") and not arg.startswith("--") and "o" in arg)
+                for arg in args):
+            return "write"
+        if program == "rg" and any(
+                arg.startswith("--") and any(option.startswith(arg.partition("=")[0])
+                                             for option in ("--pre", "--pre-glob", "--hostname-bin"))
+                for arg in args):
+            return "unknown"
     if program == "find":
         return "write" if any(word in {"-delete", "-exec", "-execdir", "-fprint", "-ok"}
                               for word in words) else "read_only"
@@ -557,7 +573,7 @@ def _denial_records(denials: object, policy: Any, executor: str,
                 continue
             command = data["command"]
         else:
-            target = data.get(FILE_EDIT_TOOLS.get(tool, ""))
+            target = data.get("file_path" if tool == "Read" else FILE_EDIT_TOOLS.get(tool, ""))
             command = f"{tool} {target}" if isinstance(target, str) else tool
         try:
             decision = (check(command, observed, cwd=cwd) if tool == "Bash"
@@ -626,6 +642,11 @@ def classify_denial(record: dict[str, Any], payload: dict[str, Any] | None, *,
         # limit, recorded as such. The call never ran, and the published state
         # the runtime verifies, not the tool, decides whether the work is done.
         return AUXILIARY_DENIAL, "the host refused an inherited MCP tool; recorded as a host limit"
+    reviewing = record.get("stage") in {"review", "rereview"}
+    if reviewing and record["tool"] != "Bash":
+        if record["tool"] == "Read":
+            return AUXILIARY_DENIAL, "the host refused a file read"
+        return UNKNOWN_DENIAL, "the operation is not a proven read"
     if record["tool"] != "Bash":
         target = record.get("target")
         tmpdir = record.get("tmpdir")
@@ -637,11 +658,13 @@ def classify_denial(record: dict[str, Any], payload: dict[str, Any] | None, *,
             except ValueError:
                 return AUXILIARY_DENIAL, "the file is outside the checkout, so it is not a deliverable"
         return UNKNOWN_DENIAL, "the refused edit may be part of the result"
-    kind = _shell_kind(command, record.get("tmpdir"))
+    kind = _shell_kind(command, record.get("tmpdir"), review=reviewing)
     agrees = publication_agrees(publication, None)[0]
     pull = publication.get("pr") if isinstance(publication, dict) else None
     if kind == "read_only":
         return AUXILIARY_DENIAL, "the command only inspects"
+    if reviewing:
+        return UNKNOWN_DENIAL, "the operation is not a proven read"
     if kind == "tmpdir_write":
         return AUXILIARY_DENIAL, "the write is confined to the dispatch temporary directory"
     if kind == "interpreter":
@@ -678,11 +701,6 @@ def classify_denials(records: list[dict[str, Any]], payload: dict[str, Any] | No
                      **evidence: Any) -> list[dict[str, Any]]:
     for record in records:
         record["class"], record["why"] = classify_denial(record, payload, **evidence)
-        if (record.get("stage") in {"review", "rereview"} and record["class"] == AUXILIARY_DENIAL
-                and not str(record["tool"]).startswith(MCP_TOOL_PREFIX)
-                and not (record["tool"] == "Bash" and
-                         (record.get("inspection") or _shell_kind(record["command"]) == "read_only"))):
-            record.update({"class": UNKNOWN_DENIAL, "why": "the operation is not a proven read"})
         # TMPDIR is classification input, not a durable permission artifact.
         record.pop("tmpdir", None)
         record.pop("inspection", None)
@@ -790,14 +808,17 @@ def _reconcile_blocked(payload: dict[str, Any], role: str, completed: frozenset[
 
 
 def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, Any]],
-                    verification: Any) -> str | None:
+                    verification: Any, ci_policy: str) -> str | None:
     """Only a complete clean review can dispense with refused reads (#577)."""
-    from run_cycle import clean_review_problem
+    from run_cycle import _checks, clean_review_problem
     from verification_plan import normalize_tests
 
     for item in denials:
-        if item["class"] != AUXILIARY_DENIAL or item.get("tool") != "Bash":
+        if item["class"] != AUXILIARY_DENIAL:
             return f"review depends on refused operation: {item['command']}"
+    for key in ("reason", "error", "summary", "blocking_reason"):
+        if payload.get(key):
+            return f"the review reports a separate cause in {key}"
     if (has_open_questions(payload) or payload.get("publication_pending")
             or payload.get("environment_blocker") or payload.get("essential_permission")
             or payload.get("stop_reason") or payload.get("agent_essential_permission")
@@ -806,6 +827,12 @@ def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, 
     problem = clean_review_problem(payload, role)
     if problem:
         return problem
+    if ci_policy == "strict":
+        ci = _checks(payload)
+        if (ci.get("checks_head_sha") != payload["head_sha"] or not ci.get("checks_passed")
+                or ci["checks_pending"] or ci["checks_failed"]
+                or any(payload["checks"].get(key) for key in ("missing", "skipped", "cancelled"))):
+            return "strict review requires passing CI evidence for the reviewed head"
     keys = ("findings",) if role == "review" else ("verified_findings", "new_findings")
     if any(key not in payload for key in keys):
         return "the review is missing a finding list"
@@ -835,6 +862,15 @@ def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, 
         if verification is not None and any(check.required and verification.current(check.id, head) != "pass"
                for check in verification.checks):
             return "a frozen required check is incomplete"
+    if "completed_status" not in payload:
+        # A stopped stage can report initialized empty lists before it has
+        # reviewed anything. Require actual verification on the reviewed head.
+        verified = tests.get("passed") is True and tests.get("conclusion") in (
+            "verified", "verified_with_reservations")
+        if not verified or not any(check.get("head_sha") == payload["head_sha"]
+                                   and check.get("result") == "pass" and check.get("evidence")
+                                   for check in checks):
+            return "the review lacks positive completion evidence"
     return None
 
 
@@ -846,7 +882,7 @@ def _reconcile_review(payload: dict[str, Any], role: str, denials: list[dict[str
     inferred = "completed_status" not in payload
     if inferred:
         claimed = "REVIEW_PASSED_AWAITING_CI" if ci_policy == "parallel" else "APPROVED"
-    reason = _review_problem(payload, role, denials, verification)
+    reason = _review_problem(payload, role, denials, verification, ci_policy)
     if reason is None and claimed != "APPROVED" and not (
             ci_policy == "parallel" and claimed == "REVIEW_PASSED_AWAITING_CI"):
         reason = "the claimed verdict is incompatible with a clean review and the CI policy"
@@ -920,7 +956,11 @@ def reconcile_result(spoken: str, blocker: dict[str, Any], answer: str | None, r
         # it. Its mandatory-check class therefore does not make it hard.
         essential = False
     elif reviewing:
-        essential = hard or (stopped and own_class != AUXILIARY_DENIAL)
+        # A completed verdict can survive a refused variant of a check.
+        # An explicitly essential dependency still governs that verdict.
+        essential = (own_class != AUXILIARY_DENIAL if stopped else
+                     payload.get("status") not in completed or
+                     (effect is not None and effect.get("essential") is True))
     elif classified:
         # A stage that reports a completed status is not stopped by a refusal
         # that is not hard; a stage that does not stays stopped until the
@@ -950,10 +990,8 @@ def reconcile_result(spoken: str, blocker: dict[str, Any], answer: str | None, r
             affected.append(check.get("id"))
     if affected:
         payload["tests"].update(conclusion="not_verified", passed=False)
-    if denials and reviewing and stopped and not configured:
+    if denials and reviewing and stopped:
         _reconcile_review(payload, role, denials, ci_policy, verification)
-        essential = essential or (not payload["reconciliation"]["reconciled"]
-                                  and all(item["class"] == AUXILIARY_DENIAL for item in denials))
     elif answer == "deny" and essential:
         payload.update(status="BLOCKED", stop_reason="HUMAN_INTERVENTION",
                        essential_permission=blocker["resource"])

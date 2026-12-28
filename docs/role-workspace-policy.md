@@ -286,11 +286,16 @@ checks the prior findings and the current change request before publication.
 An unresolved question, pending publication, environment blocker, required
 check without a pass or failed check prevents recovery.
 
-Only optional reads qualify. The journal and runtime review summary record the
+An explicit clean completion claim or verified tests with a passing check on
+the reviewed head must support the verdict. The runtime keeps a stopped
+review blocked when it reports another cause in `reason`, `error`, `summary`
+or `blocking_reason`. Only optional reads and incidental inherited MCP refusals qualify.
+The journal and runtime review summary record the
 original status, effective verdict, `explicit` or `inferred` provenance and
 the refused reads. A clean verdict still requires the normal publication,
 security and verification checks. Under `parallel` the CI gate checks the
-reviewed head. Under `strict` an awaiting-CI claim is incompatible.
+reviewed head. Under `strict` recovery requires passing CI counts for that
+head. An awaiting-CI claim is incompatible.
 
 ### A publishing stage that stopped after a verified publication (#364, #523)
 
