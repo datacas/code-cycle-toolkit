@@ -158,12 +158,17 @@ class ReviewGate:
         head, role, skipped = None, None, self.ci_gate_skip_reason()
         if skipped is None:
             head, role, skipped = self.reviewed_head_on_record()
-        if head is None:
-            ci: dict[str, Any] = {"status": "not_read", "reason": skipped}
-        else:
-            result = self.state.ci_reads.get(head) or self.read_ci(head, role, once=True, move=False)
-            ci = {"status": result.status, "head_sha": head,
-                  "pr_head_sha": result.pr_head_sha, "reason": result.reason}
+        ci: dict[str, Any] = {"status": "not_read", "reason": skipped}
+        if head is not None:
+            try:
+                result = (self.state.ci_reads.get(head)
+                          or self.read_ci(head, role, once=True, move=False))
+                ci = {"status": result.status, "head_sha": head,
+                      "pr_head_sha": result.pr_head_sha, "reason": result.reason}
+            except Exception as error:
+                # A report-only read never replaces or breaks the stop it describes.
+                ci = {"status": "not_read",
+                      "reason": f"the checks could not be read ({type(error).__name__})"}
         plan = self.state.verification_plan
         judged = head or self.plan_head or ""
         required = [check for check in plan.checks if check.required] if plan else []
