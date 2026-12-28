@@ -128,18 +128,35 @@ class PerReceiptReadingTests(unittest.TestCase):
             "options": ["Use the correct digest", "Enter it manually"],
         }]}
 
-        failure = contract.plan_digest_contract_failure(payload)
+        failure = contract.plan_digest_contract_failure(payload, {})
         self.assertIsNotNone(failure)
         assert failure is not None
         self.assertEqual("BLOCKED", failure["status"])
         self.assertIn("runtime contract failure", failure["reason"])
         self.assertNotIn("questions", failure)
 
-    def test_digest_question_guard_does_not_match_unrelated_stage_questions(self) -> None:
-        self.assertIsNone(contract.plan_digest_contract_failure({"questions": [{
-            "id": "Q-001", "prompt": "Which test command should run?",
-            "options": ["Unit tests", "Integration tests"],
-        }]}))
+    def test_digest_guard_preserves_independent_questions(self) -> None:
+        receipt = {"plan_id": "plan-123", "digest": "a" * 64}
+        unrelated = [
+            {"prompt": "Should the deployment plan pin the image digest, or provide a floating tag?"},
+            {"prompt": "Should a plan digest mismatch be rejected or auto-corrected?"},
+            {"prompt": "Is the explanation of the incorrect digest centered on the cause?"},
+            {"prompt": "Should we reject an invalid execution-plan digest?", "options": ["Correct", "Retry"]},
+            {"prompt": "Provide the digest of the image in the deployment plan."},
+            {"prompt": "The execution-plan digest is invalid. Provide the digest of the image."},
+            {"prompt": "What is the execution-plan digest policy?"},
+        ]
+        self.assertIsNone(contract.plan_digest_contract_failure({"questions": unrelated}, receipt))
+        for prompt in ("Proporciona el digest del plan de ejecución",
+                       "What is the SHA-256 of the execution plan?",
+                       "Provide the digest for plan-123.",
+                       "Enter the plan_digest."):
+            with self.subTest(prompt=prompt):
+                payload = {"questions": [unrelated[0], {"prompt": prompt}, *unrelated[1:]]}
+                failure = contract.plan_digest_contract_failure(payload, receipt)
+                assert failure is not None
+                self.assertEqual(unrelated, failure["questions"])
+                self.assertEqual(len(unrelated) + 1, len(payload["questions"]))
 
 
 class LegacyFindingHeaderTests(unittest.TestCase):

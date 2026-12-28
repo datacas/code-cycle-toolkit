@@ -900,6 +900,8 @@ class Reported:
     #: as the consent record. It is removed from `payload`, so a role's contract
     #: only judges what the agent said, and is kept for the cycle record.
     runtime: dict = field(default_factory=dict)
+    #: Set by dispatch after validating the stage result, never read from JSON.
+    plan_digest_failure: str | None = None
 
     @property
     def readable(self) -> bool:
@@ -967,6 +969,8 @@ class Reported:
         """
         if not self.payload:
             return None
+        if self.plan_digest_failure is not None:
+            return self.plan_digest_failure
         for key in ("error", "summary", "blocking_reason", "reason"):
             value = self.payload.get(key)
             if isinstance(value, str) and readable(value):
@@ -2501,8 +2505,7 @@ def _with_sandbox_startup_failures(reported: Reported, failures: list[dict]) -> 
     tests["sandbox_startup_failures"] = failures
     payload["tests"] = tests
     payload["sandbox_startup_failures"] = failures
-    return Reported(present=reported.present, status=reported.status, payload=payload,
-                    runtime=reported.runtime)
+    return replace(reported, payload=payload)
 
 
 def run_cycle(

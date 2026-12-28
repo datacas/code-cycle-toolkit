@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .cycle_review_gate import ReviewGate
     from .cycle_loop import CycleControl, StageLoop
     from .workspace_setup import commit_setup, own_file
-    from .cycle_plan import PlanRuntime
+    from .cycle_plan import InvalidPlanDigest, PlanRuntime
 else:
     from cycle_journal import events as journal_events
     from plan_service import reconcile_plan
@@ -30,7 +30,7 @@ else:
     from cycle_review_gate import ReviewGate
     from cycle_loop import CycleControl, StageLoop
     from workspace_setup import commit_setup, own_file
-    from cycle_plan import PlanRuntime
+    from cycle_plan import InvalidPlanDigest, PlanRuntime
 
 
 def stop_cause_entries(primary: str, independent: list[str]) -> list[str]:
@@ -583,6 +583,8 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                     self.api.HistoryError, ValueError) as error:
                 return self.stop(str(error), "BLOCKED", stop_reason="readiness_unconfirmed")
             return self.drive()
+        except InvalidPlanDigest as error:
+            return self.stop(str(error), "BLOCKED", stop_reason="plan_digest_contract_failure")
         except self.api.CycleInterrupted as interruption:
             return self.interrupted(interruption)
         finally:
