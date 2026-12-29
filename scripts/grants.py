@@ -709,9 +709,10 @@ def load_resume_requests(directory: Path, repo_id: str, task_id: str) -> tuple[d
         if (not isinstance(record, dict) or record.get("repo") != repo_id
                 or str(record.get("task")) != str(task_id)):
             continue
-        permissions = record.get("permissions")
-        if not isinstance(permissions, list):
-            continue
+        # `permissions` are the requests a stop asked; `grantable` holds the
+        # complete definitions of the other ids the same record shows (#664).
+        permissions = [item for key in ("permissions", "grantable")
+                       if isinstance(record.get(key), list) for item in record[key]]
         for item in permissions:
             if not isinstance(item, dict):
                 continue
@@ -1068,6 +1069,9 @@ class ConsentBroker:
     _observed: dict[str, str | None] = field(default_factory=dict)
     operations: dict[str, SensitiveGrant] = field(default_factory=dict)
     resume_requests: tuple[dict[str, Any], ...] = ()
+    #: The complete definition of every refused operation this run showed a
+    #: person an id for, asked or not, so a later `--grant` can rebuild it (#664).
+    definitions: dict[str, PermissionRequest] = field(default_factory=dict)
     cycle_id: str | None = None
     task_id: str | None = None
 
@@ -1155,10 +1159,11 @@ class ConsentBroker:
             if grant_id in GRANTS:
                 continue
             grant = self.registry.get(grant_id)
-            if grant is None:
-                grant = self._resume_grant(grant_id)
-                if grant is not None:
-                    self.operations[grant_id] = grant
+            # Always consulted: a recorded request also proves the scope was
+            # shown, so the answer persists even for a stored definition (#664).
+            recorded = self._resume_grant(grant_id)
+            if grant is None and recorded is not None:
+                grant = self.operations[grant_id] = recorded
             if grant is not None and not credential_role_allowed(grant.operation, role):
                 continue
             if grant is not None and not evidence_scope_allowed(grant.operation, self.repo_id, role):
@@ -1168,8 +1173,9 @@ class ConsentBroker:
             if grant is None:
                 note = (f"{grant_id}: resume grant cannot apply; no matching grant is registered. "
                         f"{self._resume_failure(grant_id)} "
-                        "Check the id in this work item's current permission request, or omit this "
-                        "answer: the next refusal records the current id.")
+                        "Check the id against this work item's latest decisions record. Nothing "
+                        "is stored for this answer; it applies in this run only if a stage is "
+                        "refused exactly this operation.")
             else:
                 scope = grant.scope_for(executor, self.platform)
                 if scope is None:
@@ -1605,9 +1611,28 @@ class ConsentBroker:
             if key in self._cycle_answers and (self._cycle_answers[key] == DENY) != deny:
                 self._cycle_answers.pop(key)
 
+    def define(self, grant_id: str, executor: str, *, role: str,
+               blocker: dict[str, Any] | None = None) -> bool:
+        """Keep a shown operation's complete definition; this grants nothing (#664).
+
+        True when the id names an exact operation registered in this run with a
+        scope for the executor: only then can a later `--grant` rebuild it.
+        """
+        grant = self.operations.get(grant_id)
+        scope = grant.scope_for(executor, self.platform) if grant is not None else None
+        if grant is None or scope is None or not grant.operation:
+            return False
+        self.definitions.setdefault(grant_id, PermissionRequest(
+            grant, scope, role, question(grant, scope, role=role, blocker=blocker), blocker))
+        return True
+
     def request(self, grant: SensitiveGrant, executor: str, *, role: str,
-                blocker: dict[str, Any] | None = None) -> str:
-        """Answer a stage's request, ask for it, or leave it pending."""
+                blocker: dict[str, Any] | None = None, ask: bool = True) -> str:
+        """Answer a stage's request, ask for it, or leave it pending.
+
+        `ask=False` never prompts: an unanswered request is left pending for
+        the stop to list (#664).
+        """
         if grant.sandbox and not self._sandbox_role(grant, role):
             self.notes.append(f"{grant.id}: writing-stage grant does not reach {role}; checks stay not_verified")
             return UNSUPPORTED
@@ -1621,12 +1646,16 @@ class ConsentBroker:
         except GrantError as error:
             self.notes.append(f"{grant.id}: unavailable: {error}; affected checks stay not_verified")
             return UNSUPPORTED
+        if grant.operation and grant.id in self.operations:
+            self.define(grant.id, executor, role=role, blocker=blocker)
         if answer is not None:
             self._observed[grant.fingerprint(scope)] = answer
             self._observe("decision_answered", grant, scope, role, answer, source)
             return answer
+        if any(item.grant.id == grant.id and item.scope == scope for item in self.pending):
+            return PENDING  # already listed for this stop
         validation_error = ""
-        while answer is None and self.prompt is not None:
+        while answer is None and self.prompt is not None and ask:
             self._observe("decision_asked", grant, scope, role)
             source = "interactive"
             asked = self._with_compose_drift(

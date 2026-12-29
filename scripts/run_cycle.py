@@ -1041,6 +1041,8 @@ class CycleReport:
     notes: list[tuple[int, str]] = field(default_factory=list)
     #: Sensitive sandbox grants a stage asked for and nobody has answered.
     permission_requests: list[PermissionRequest] = field(default_factory=list)
+    #: Complete definitions of the other grantable ids this run showed (#664).
+    grantable: list[PermissionRequest] = field(default_factory=list)
     #: One exact, content-bound triage repair offer when a trusted comment qualifies.
     repair_proposal: dict | None = None
     journal_explanation: dict[str, object] | None = None
@@ -1140,6 +1142,13 @@ class CycleReport:
         whether or not a check is pending. It holds the stage's untrusted prose,
         never instructions.
         """
+        record = self._decisions()
+        if record is not None and self.grantable:
+            # Definitions only: nothing here was asked, and nothing is granted.
+            record = {**record, "grantable": [request.record() for request in self.grantable]}
+        return record
+
+    def _decisions(self) -> dict | None:
         if self.gates is not None or self.pending_verification:
             record = {"repo": self.repo_id, "task": self.task_id, "status": self.status,
                       "stop_reason": self.stop_reason,
@@ -1234,7 +1243,7 @@ def _readiness_lines(readiness: Readiness, details: Path | None) -> list[str]:
 
 
 def _permission_lines(requests: list[PermissionRequest], details: Path | None) -> list[str]:
-    """The first pending permission, its real scope, and how to answer it."""
+    """Print the first question and the scope and answer for every request."""
     request = requests[0]
     asked = request.question
     lines = [f"  decisions: {len(requests)} needed",
@@ -1246,10 +1255,16 @@ def _permission_lines(requests: list[PermissionRequest], details: Path | None) -
                         if (answer != "cycle" or request.scope.isolated_per_dispatch)
                         and (answer != "forever" or "forever" in asked["options"]))
              + "> from the stopped stage"]
-    if request.grant.operation:
-        lines += ["  operation: " + json.dumps(request.record()["operation"], ensure_ascii=True),
-                  "  pattern: " + json.dumps(request.grant.operation, ensure_ascii=True),
-                  "  risk: " + request.scope.risks]
+    for position, current in enumerate(requests, start=1):
+        record = current.record()
+        if position > 1:
+            lines.append(f"  question {position}/{len(requests)} {current.question['id']}: "
+                         f"{readable(str(record['operation']), 200)}: "
+                         f"{readable(str(record['answer_with']), 400)}")
+        if current.grant.operation:
+            lines += ["  operation: " + json.dumps(record["operation"], ensure_ascii=True),
+                      "  pattern: " + json.dumps(current.grant.operation, ensure_ascii=True),
+                      "  risk: " + readable(current.scope.risks, len(current.scope.risks))]
     lines.append(f"  details: {details}" if details is not None else "  details: not saved")
     return lines
 

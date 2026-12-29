@@ -518,6 +518,12 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
                        role=self.report.stages[-1].role if self.report.stages else None,
                        component="runtime", status=status, reason=because,
                        detail=self.report.reason, correlation={"stop_reason": stop_reason})
+        if self.consent is not None:
+            # The other ids this run showed keep their complete definition in the
+            # decisions record, so `--grant` can rebuild each on a resume (#664).
+            asked = {request.grant.id for request in self.report.permission_requests}
+            self.report.grantable = [request for grant_id, request in self.consent.definitions.items()
+                                     if grant_id not in asked]
         try:
             from cycle_journal import explain as explain_journal
             self.report.journal_explanation = explain_journal(
