@@ -1806,53 +1806,45 @@ class CycleRecorder:
                 and not attempt.known_prerequisite and not attempt.retry
                 and not run.consent_requested and self.mode is not RoutingMode.CALIBRATION):
             grant = consent.request_definition(blocker, attempt.target.executor, role=run.role)
-        if grant is None or consent is None or blocker is None:
+        if grant is None or consent is None or blocker is None or attempt.retry:
             return result
-        if grant.id in attempt.denied_before:
-            return replace(result, detail=f"{result.detail}; {grant.id} was denied "
-                                          "before this dispatch: no rerun")
         decision = attempt.decision
         executor = attempt.target.executor
-        answer = None
-        # In force when the stage was dispatched, not merely answered since: an
-        # answer the refusal itself defined is applied here (#664).
-        in_force = grant.id in attempt.granted_before
-        asking = not attempt.retry and not run.consent_requested and not in_force
-        if asking:
+        # The prompt budget belongs to the stage. A decision in force before
+        # dispatch skips only its own question, even when it was the first refusal.
+        asking = not run.consent_requested
+        seen = set(attempt.granted_before | attempt.denied_before)
+        pending = []
+        answered = []
+        for refusal in (blocker, *attempt.other_blockers):
+            current = grant if refusal is blocker else consent.grant_for(refusal)
+            if current is None or current.id in seen:
+                continue
+            seen.add(current.id)
             run.consent_requested = True
-            answer = consent.request(grant, executor, role=run.role, blocker=blocker)
-        elif not attempt.retry and not in_force:
-            # The stage already reran once and does not rerun again; the refusal
-            # is still left as a request the next resume can answer (#664).
-            if consent.request(grant, executor, role=run.role, blocker=blocker,
-                               ask=False) == PENDING:
-                answer = PENDING
-        if not attempt.retry:
-            # Every other grantable refusal of the dispatch is asked in the
-            # same stop, each with its own id (#664).
-            for other in attempt.other_blockers:
-                other_grant = consent.grant_for(other)
-                if (other_grant is None or other_grant.id == grant.id
-                        or other_grant.id in attempt.denied_before
-                        or other_grant.id in attempt.granted_before):
-                    continue
-                other_answer = consent.request(other_grant, executor, role=run.role,
-                                               blocker=other, ask=asking)
-                if other_answer == DENY:
-                    run.denial_affected.add(other_grant.id)
-                elif other_answer == PENDING:
-                    answer = PENDING
-        if answer == PENDING:
+            answer = consent.request(current, executor, role=run.role, blocker=refusal, ask=asking)
+            if answer == PENDING:
+                pending.append(current.id)
+            elif answer in {ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY}:
+                answered.append((current.id, answer, refusal))
+                if answer == DENY:
+                    run.denial_affected.add(current.id)
+        if answered and not asking:
+            # A late --grant can first match on the rerun. Its definition is
+            # resumable under grantable, and the stage has used its one rerun.
+            answers = ", ".join(f"--grant {key}={value}" for key, value, _ in answered)
+            result = replace(result, detail=f"{answers} applied on the rerun. "
+                                            f"Repeat on resume. No further rerun. {result.detail}")
+        if pending:
             # Nobody could answer: the sandbox stays as it is, no other
             # executor is tried in its place, and the cycle stops to ask.
             attempt.signals.update(reroute_action="stop", reroute_reason="permission_required",
                                    process_exited=result.process_exited,
                                    reroute_error_code="environment_restricted",
                                    reroute_start_state=result.start_state)
-            return replace(result, detail=f"{result.detail}; permission required: {grant.id}")
-        if answer in {ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY}:
-            if answer == DENY:
-                run.denial_affected.add(grant.id)
+            return replace(result, detail=f"{result.detail}; permission required: {', '.join(pending)}")
+        if answered and asking:
+            grant_id, answer, answered_refusal = answered[0]
             # An answer permits access, not replaying effects. Reconcile
             # every full rerun, including one on the same executor.
             action, stop_reason = (("stop", "exit_unproven")
@@ -1866,10 +1858,10 @@ class CycleRecorder:
                                    reroute_start_state=result.start_state)
             if not safe:
                 return replace(result, detail=f"{result.detail}; reroute stopped: {stop_reason}")
-            run.environment_context = recovery_context(blocker)
+            run.environment_context = recovery_context(answered_refusal)
             run.fallback_decision = replace(
                 decision, reasons=decision.reasons +
-                (f"rerun after the {grant.id} permission answer: {answer}",),
+                (f"rerun after the {grant_id} permission answer: {answer}",),
             )
             run.parent_failure = {
                 "reroute_error_code": "environment_restricted",
@@ -1878,10 +1870,13 @@ class CycleRecorder:
             }
             attempt.retry = True
             return result
-        if not attempt.retry:
-            return replace(result, detail=f"{result.detail}; reroute stopped: "
-                                          f"{attempt.signals.get('reroute_reason', 'no_fallback')}")
-        return result
+        if answered:
+            return result
+        if grant.id in attempt.denied_before:
+            return replace(result, detail=f"{result.detail}; {grant.id} was denied "
+                                          "before this dispatch: no rerun")
+        return replace(result, detail=f"{result.detail}; reroute stopped: "
+                                      f"{attempt.signals.get('reroute_reason', 'no_fallback')}")
 
     # -- recording -----------------------------------------------------------
 
@@ -2041,17 +2036,22 @@ class CycleRecorder:
                     proposed = (getattr(self.consent.operations.get(shown), "operation", None)
                                 or {}) if isinstance(shown, str) else {}
                     # An id that grants more than the refused command says so here.
-                    widened = (f"; this id grants the proposed pattern "
-                               f"{str(proposed['pattern'].get('regex'))[:120]}, not only this command"
-                               if proposed.get("version") == 2 else "")
+                    widened = ""
+                    if proposed.get("version") == 2:
+                        regex = proposed["pattern"]["regex"]
+                        excerpt = redact(regex, 120)
+                        notice = (" (truncated, see decisions record for the full pattern)"
+                                  if len(regex) > 120 else "")
+                        widened = (f"this id grants the proposed pattern {excerpt}{notice}, "
+                                   "not only this command. ")
                     self._journal(
                         "decision_asked", role=role, attempt_id=attempt_id,
                         component="unattended_denial",
                         decision_key=f"denial:{shown}",
                         status="unanswered", command=record.get("command"),
-                        reason=(f"{record.get('command')} was refused in the "
+                        reason=(f"{widened}{record.get('command')} was refused in the "
                                 f"{record.get('stage') or role} stage by rule "
-                                f"{record.get('rule')}: {record.get('reason')}{widened}"),
+                                f"{record.get('rule')}: {record.get('reason')}"),
                         detail=json.dumps(["allow this cycle", "allow this repository",
                                            "allow forever", "deny"]),
                         correlation={"stage": record.get("stage"), "role": role,

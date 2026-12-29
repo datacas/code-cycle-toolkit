@@ -1243,7 +1243,7 @@ def _readiness_lines(readiness: Readiness, details: Path | None) -> list[str]:
 
 
 def _permission_lines(requests: list[PermissionRequest], details: Path | None) -> list[str]:
-    """The first pending permission, its real scope, and how to answer it."""
+    """Print the first question and the scope and answer for every request."""
     request = requests[0]
     asked = request.question
     lines = [f"  decisions: {len(requests)} needed",
@@ -1255,15 +1255,16 @@ def _permission_lines(requests: list[PermissionRequest], details: Path | None) -
                         if (answer != "cycle" or request.scope.isolated_per_dispatch)
                         and (answer != "forever" or "forever" in asked["options"]))
              + "> from the stopped stage"]
-    if request.grant.operation:
-        lines += ["  operation: " + json.dumps(request.record()["operation"], ensure_ascii=True),
-                  "  pattern: " + json.dumps(request.grant.operation, ensure_ascii=True),
-                  "  risk: " + request.scope.risks]
-    for position, other in enumerate(requests[1:], start=2):
-        # Every pending request carries its own answer, not only the first (#664).
-        lines.append(f"  question {position}/{len(requests)} {other.question['id']}: "
-                     f"{readable(str(other.record()['operation']), 200)}: "
-                     f"{readable(str(other.record()['answer_with']), 400)}")
+    for position, current in enumerate(requests, start=1):
+        record = current.record()
+        if position > 1:
+            lines.append(f"  question {position}/{len(requests)} {current.question['id']}: "
+                         f"{readable(str(record['operation']), 200)}: "
+                         f"{readable(str(record['answer_with']), 400)}")
+        if current.grant.operation:
+            lines += ["  operation: " + json.dumps(record["operation"], ensure_ascii=True),
+                      "  pattern: " + json.dumps(current.grant.operation, ensure_ascii=True),
+                      "  risk: " + readable(current.scope.risks, len(current.scope.risks))]
     lines.append(f"  details: {details}" if details is not None else "  details: not saved")
     return lines
 

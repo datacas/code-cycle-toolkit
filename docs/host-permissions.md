@@ -893,23 +893,27 @@ all of them at once, so one resume answers them all:
   decisions record lists each one in `permissions` with its complete
   definition (`pattern`, `effective_scope`, `risks`) and its own
   `answer_with`, and its `decisions` count is their number. The report prints
-  the first question in full and one line with the `--grant` answer for each
-  of the others.
-- An attended run is asked about each of them before the stage reruns once.
-  If any is left unanswered, the cycle stops with those still pending; the
-  answers already given stay stored.
-- A stage reruns once after an answer. A command refused only on that rerun
-  does not rerun the stage again, and it is still recorded as a pending
-  request, so the stop never ends with an empty `permissions` while the
-  refusal is grantable.
+  the first question in full. Every command request shows its operation,
+  pattern, risk and `--grant` answer, including a proposed regex that grants
+  every matching command.
+- An attended run asks about each unanswered refusal before the stage reruns
+  once. A decision already in force skips only its own question. For example,
+  a host refusal of a command covered by a toolkit grant still lets the user
+  answer the other requests. The stop names the IDs still pending.
+- A stage gets one rerun after an answer, subject to the usual safety checks.
+  An unanswered refusal on that rerun goes into `permissions` for the next
+  resume. If an earlier unmatched `--grant` first matches on the rerun, the
+  cycle applies it and the stop shows the answer to repeat on resume. The
+  definition goes into `grantable` and the stage has used its one rerun.
 - The id a pending decision shows (`denial:command_<sha256>`) is the id
   `--grant` takes. An id the record shows without asking about it, for
   example an operation answered for that run only, has its complete
   definition under `grantable`. `grantable` holds definitions only: nothing in
   it was asked and nothing in it is granted.
 - When the id grants a pattern the stage proposed, and not only the refused
-  command, the pending decision says so and names the pattern. The complete
-  pattern and its risks are in the decisions record.
+  command, the pending decision says so and names the pattern. The journal
+  marks a truncated excerpt and points to the decisions record for the
+  complete pattern and its risks.
 
 On the next run, `--grant` accepts any id listed in `permissions` or
 `grantable` of this work item's decisions records and applies it before the
