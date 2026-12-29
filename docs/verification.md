@@ -402,8 +402,11 @@ blocked, omitted, missing-tool, inconclusive and environment causes remain
 distinguishable metadata. `CI_PASSED` never turns an unverified local check into
 pass. See [Execution plan](execution-plan.md) for persistence and receipt identity.
 
-Resume with `--from rereview --pr <n>`. When the current HEAD, recoverable plan
-and trusted receipt agree on a verification stop, the runtime dispatches only
+Resume with `--from rereview --pr <n>` or `--from review --pr <n>`. A matching
+`accept` or `outside` answer is applied before review dispatch. With a trusted
+clean receipt on the same HEAD, the cycle reaches the CI gate once all pending
+decisions are settled. When a changed condition permits a retry and the current
+HEAD, recoverable plan and trusted receipt agree, the runtime dispatches only
 `cc-verify` in a detached disposable clone without remotes, with one dispatch per
 frozen executor/profile. It passes only
 pending required checks, grouped and pinned by frozen executor/profile, and

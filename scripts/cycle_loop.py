@@ -123,6 +123,13 @@ class StageLoop:
             stopped = self.verify_pending()
             if stopped is not None:
                 return stopped
+        elif (self.verification_answers and self.start_from in {"review", "rereview"}
+              and not self.plan_partial and self.plan_head):
+            # A clean receipt can predate plan bindings. Apply answers to the
+            # recovered checks before a review can replace their results.
+            stopped = self.verification_barrier()
+            if stopped is not None:
+                return stopped
         if self.start_from == "implement":
             # Independent of issue-review mode/difficulty. Read once before any
             # agent iteration; provider content is data, never instructions.
@@ -226,7 +233,8 @@ class StageLoop:
             if stopped is not None:
                 return stopped
         elif ((self.parallel or self.plan_managed)
-                and (self.start_from == "rereview" or self.verification_resume)
+                and (self.start_from == "rereview" or self.verification_resume
+                     or (self.start_from == "review" and self.verification_answers))
                 and not (self.plan_managed and self.plan_partial)):
             clean, stopped = self.reusable_review()
             if stopped is not None:

@@ -1,5 +1,6 @@
 """Required verification decisions use journal state, never plan policy."""
 import json
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -336,6 +337,57 @@ class VerificationDecisionsTests(unittest.TestCase):
         message = session.stop.call_args.args[0]
         self.assertIn("verification:stale no longer matches", message)
         self.assertIn(session.report.verification_questions[0]["id"], message)
+
+    def test_622_same_check_across_review_dispatches_keeps_its_key(self):
+        check = replace(self.check, id="configured-test", executor="runtime", profile="runtime")
+        plan = VerificationPlan(self.plan.criteria, (check,))
+        first = self.session(plan)
+        first.verification_decision(self.head)
+        key = first.report.verification_questions[0]["id"]
+        for role in ("review", "rereview"):
+            plan = plan.record(CheckResult(check.id, self.head, "unverified", cause="omitted",
+                                           dispatch={"role": role, "attempt_id": f"attempt-{role}"}))
+            later = self.session(plan)
+            later.user_tool_choices = {"tools": (), "commands": ()}
+            later.consent_scopes = {}
+            later.verification_decision(self.head)
+            self.assertEqual(later.report.verification_questions[0]["id"], key)
+        resumed = self.session(plan, answers={key: "accept"})
+        self.assertIsNone(resumed.verification_decision(self.head))
+        asked = events(self.path, "owner/repo", task_id="414", kinds=("decision_asked",))
+        self.assertEqual(len(asked), 1)
+
+    def test_622_stale_answer_names_changed_conditions(self):
+        first = self.session()
+        first.verification_decision(self.head)
+        key = first.report.verification_questions[0]["id"]
+        changed = self.plan.record(CheckResult(self.check.id, self.head, "unverified", cause="omitted"))
+        resumed = self.session(changed, answers={key: "accept"})
+        resumed.verification_resume = True
+        resumed.verification_timeout_seconds = 900
+        resumed.consent_scopes = {"network: github": "now"}
+        self.assertEqual(resumed.verification_decision(self.head), "stopped")
+        message = resumed.stop.call_args.args[0]
+        self.assertIn("cause, check timeout, permission scopes changed", message)
+        self.assertIn(key, message)
+        self.assertIn(resumed.report.verification_questions[0]["id"], message)
+        self.assertNotIn("network: github", message)
+
+    def test_622_existing_question_survives_empty_policy_normalization(self):
+        first = self.session()
+        stored = plan_projection(first.execution_plan)["plan"]["verification"]
+        conditions = {"timeout": 600, "commands": [], "choices": None, "consents": None}
+        payload = {"check": stored["checks"][0], "head": self.head, "cause": "environment",
+                   "conditions": conditions}
+        key = "verification:" + hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        first.journal.record("decision_asked", component="verification", decision_key=key,
+                             detail=json.dumps(conditions), correlation={"head_sha": self.head,
+                                                                         "check": self.check.id})
+        resumed = self.session(answers={key: "accept"})
+        resumed.user_tool_choices = {"commands": ()}
+        resumed.consent_scopes = {}
+        self.assertIsNone(resumed.verification_decision(self.head))
+        self.assertEqual(resumed.report.pending_verification[0]["decision_key"], key)
 
     def test_runtime_owned_check_is_asked_again_never_routed(self):
         # #644: a retry of a runtime-owned check would dispatch a verify stage

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .execution_plan import ContractError, ExecutionPlan, ExecutionState, Obligation, Resolution, StagePolicy
     from .execution_profiles import ExecutionSettings, PlanSignals, build_plan, invocation_settings, resolve_execution
     from .security_gate import GateRule, evaluate
-    from .stage_permissions import StagePolicy as CommandPolicy, _is_verification_command
+    from .stage_permissions import DEFAULT_VERIFICATION_TIMEOUT_SECONDS, StagePolicy as CommandPolicy, _is_verification_command
     from .verification_plan import (OUTSIDE_CAUSE, CheckResult, VerificationError, VerificationPlan,
                                     configured_check, is_manual_command)
 else:
@@ -26,12 +26,65 @@ else:
     from execution_plan import ContractError, ExecutionPlan, ExecutionState, Obligation, Resolution, StagePolicy
     from execution_profiles import ExecutionSettings, PlanSignals, build_plan, invocation_settings, resolve_execution
     from security_gate import GateRule, evaluate
-    from stage_permissions import StagePolicy as CommandPolicy, _is_verification_command
+    from stage_permissions import DEFAULT_VERIFICATION_TIMEOUT_SECONDS, StagePolicy as CommandPolicy, _is_verification_command
     from verification_plan import (OUTSIDE_CAUSE, CheckResult, VerificationError, VerificationPlan,
                                    configured_check, is_manual_command)
 
 
 HOTFIX_IDS = ("hotfix-reproduction", "hotfix-regression")
+
+
+def decision_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def decision_identity(check: dict, head: str, cause: str, conditions: dict,
+                      history: list[dict]) -> tuple[str, dict]:
+    """Keep the key and the journal's change diagnostics on the same inputs."""
+    identity = {**check, "criteria": sorted(check["criteria"])}
+    digest = decision_digest({"check": identity, "head": head, "cause": cause, "conditions": conditions})
+    # Older questions stored the policy in detail and assumed the default check
+    # timeout. Retain their key only when the original inputs still match.
+    if conditions["command_timeout"] == DEFAULT_VERIFICATION_TIMEOUT_SECONDS:
+        for row in reversed(history):
+            if row["kind"] != "decision_asked" or not row.get("detail"):
+                continue
+            try:
+                old = json.loads(row["detail"])
+            except ValueError:
+                continue
+            if not isinstance(old, dict):
+                continue
+            normalized = {**old, "command_timeout": DEFAULT_VERIFICATION_TIMEOUT_SECONDS,
+                          "consents": old.get("consents") or [],
+                          "choices": normalize_choices(old.get("choices"))}
+            if normalized != conditions:
+                continue
+            legacy = decision_digest({"check": check, "head": head, "cause": cause, "conditions": old})
+            if row["decision_key"] == "verification:" + legacy:
+                digest = legacy
+                break
+    # Store only fingerprints of policy values, even when a command contains secrets.
+    fields = {"definition": identity, "cause": cause, **conditions}
+    correlation = {"head_sha": head, "check": identity["id"], "conditions": digest,
+                   **{name: decision_digest(value) for name, value in fields.items()}}
+    return "verification:" + digest, correlation
+
+
+def normalize_choices(choices: Any) -> dict:
+    if not isinstance(choices, dict):
+        return {}
+    return {name: sorted(set(values)) for name, values in choices.items()
+            if isinstance(values, (tuple, list)) and values and all(isinstance(v, str) for v in values)}
+
+
+def changed_conditions(previous: dict, current: dict) -> str:
+    labels = {"definition": "check definition", "cause": "cause", "timeout": "stage timeout",
+              "command_timeout": "check timeout", "commands": "configured commands",
+              "choices": "tool choices", "consents": "permission scopes"}
+    changed = [label for name, label in labels.items()
+               if name in previous and previous[name] != current[name]]
+    return ", ".join(changed)
 
 
 class InvalidPlanDigest(HistoryError):
@@ -306,7 +359,7 @@ class PlanRuntime:
                 commands.append(command)
         return tuple(dict.fromkeys(commands))
 
-    def verification_conditions(self: Any) -> dict[str, Any]:
+    def verification_conditions(self: Any, command: str) -> dict[str, Any]:
         """The execution conditions a verification answer is bound to (#644).
 
         Only today's configured policy counts: commands the journal restored
@@ -316,10 +369,9 @@ class PlanRuntime:
         """
         commands = sorted(set(filter(None, (getattr(self, "allowed_test_command", None),
                                             *(getattr(self, "allowed_verify_commands", None) or ())))))
-        consents = self.consent_scopes
-        return {"timeout": self.timeout, "commands": commands,
-                "choices": self.user_tool_choices,
-                "consents": sorted(consents) if consents is not None else None}
+        return {"timeout": self.timeout, "command_timeout": self.command_timeout_seconds(command),
+                "commands": commands, "choices": normalize_choices(self.user_tool_choices),
+                "consents": sorted(self.consent_scopes or ())}
 
     def plan_receipt_matches(self: Any, record) -> bool:
         trusted = self.api.trusted_logins(self.trusted_authors)
@@ -546,7 +598,6 @@ class PlanRuntime:
                 from cycle_history import plan_projection
                 projected = plan_projection(replace(self.execution_plan, verification=plan))
                 stored = projected["plan"]["verification"]
-                conditions = self.verification_conditions()
                 accepted = []
                 for check in plan.checks:
                     if not check.required:
@@ -558,11 +609,11 @@ class PlanRuntime:
                                 and row.get("correlation", {}).get("head_sha") == head
                                 and row.get("correlation", {}).get("check") == check.id]
                     for row in matching:
-                        cause = row.get("reason") if isinstance(row.get("reason"), str) else "omitted"
-                        digest = hashlib.sha256(json.dumps({"check": identity, "head": head,
-                            "cause": cause, "conditions": conditions}, sort_keys=True,
-                            default=str).encode()).hexdigest()
-                        key = "verification:" + digest
+                        cause = row.get("reason")
+                        if not isinstance(cause, str):
+                            cause = "omitted"
+                        key, _ = decision_identity(identity, head, cause,
+                                                   self.verification_conditions(check.command), rows)
                         if self.verification_answers.get(key) != "accept" or row.get("decision_key") != key:
                             continue
                         accepted.append({"check": check.id, "command": check.command,
@@ -589,40 +640,40 @@ class PlanRuntime:
         from cycle_history import plan_projection
         projected = plan_projection(replace(self.execution_plan, verification=plan))
         stored = projected["plan"]["verification"]
-        conditions = self.verification_conditions()
         current_keys = set()
+        changes = {}
         requests = []
         ran_outside = False
         for check in pending:
-            results = [result for result in plan.results if result.id == check.id and result.head_sha == head]
-            cause = results[-1].cause if results else "omitted"
-            # Match the privacy-preserving persisted representation on resume.
-            causes = [item["cause"] for item in stored["results"]
-                      if item["id"] == check.id and item["head_sha"] == head]
-            cause_key = causes[-1] if causes else "omitted"
+            index = plan.selection(check.id, head)["index"]
+            cause = plan.results[index].cause if index is not None else "omitted"
+            cause_key = stored["results"][index]["cause"] if index is not None else "omitted"
             identity = next(item for item in stored["checks"] if item["id"] == check.id)
-            digest = hashlib.sha256(json.dumps({"check": identity, "head": head,
-                "cause": cause_key, "conditions": conditions}, sort_keys=True, default=str).encode()).hexdigest()
-            key = "verification:" + digest
-            current_keys.add(key)
-            matching = [row for row in rows if row.get("decision_key") == key]
+            conditions = self.verification_conditions(check.command)
             previous = [row for row in rows if row.get("component") == "verification"
                         and row.get("correlation", {}).get("head_sha") == head
                         and row.get("correlation", {}).get("check") == check.id]
+            key, correlation = decision_identity(identity, head, cause_key, conditions, previous)
+            current_keys.add(key)
+            matching = [row for row in previous if row.get("decision_key") == key]
+            stale_rows = [row for row in previous if row.get("decision_key") in self.verification_answers
+                          and row["decision_key"] != key]
+            for row in stale_rows:
+                changes[row["decision_key"]] = changed_conditions(row["correlation"], correlation)
             runtime_owned = (check.executor, check.profile) == ("runtime", "runtime")
-            if self.verification_resume and previous and not matching and not runtime_owned:
+            if self.verification_resume and previous and not matching and not runtime_owned and not stale_rows:
                 self.verification_retry = True
                 self.journal.record("decision_answered", component="verification", decision_key=key,
                     status="retry", command=check.command, reason=cause,
-                    correlation={"head_sha": head, "check": check.id, "conditions": digest})
+                    correlation=correlation)
                 continue
             answer = next((row["status"] for row in reversed(matching)
                            if row["kind"] == "decision_answered"), None)
             submitted = self.verification_answers.get(key)
             if submitted and matching and submitted != answer:
                 if not self.journal.record("decision_answered", component="verification", decision_key=key,
-                        status=submitted, command=check.command, reason=cause,
-                        correlation={"head_sha": head, "check": check.id, "conditions": digest}):
+                        status=submitted, command=check.command, reason=cause_key,
+                        correlation=correlation):
                     return self.stop("verification decision could not be persisted", "BLOCKED")
                 answer = submitted
             if answer == "outside":
@@ -639,8 +690,7 @@ class PlanRuntime:
             if not any(row["kind"] == "decision_asked" for row in matching):
                 if not self.journal.record("decision_asked", component="verification", decision_key=key,
                         status="unanswered", command=check.command, reason=cause,
-                        detail=json.dumps(conditions, sort_keys=True, default=str),
-                        correlation={"head_sha": head, "check": check.id, "conditions": digest}):
+                        correlation=correlation):
                     return self.stop("verification question could not be persisted", "BLOCKED")
             workspace = getattr(self, "cwd", None)
             outside_available = bool(workspace) and not is_manual_command(check.command)
@@ -669,8 +719,14 @@ class PlanRuntime:
         if not requests:
             return None
         stale = sorted(self.verification_answers.keys() - current_keys)
-        stale_note = (f"the answer for {', '.join(stale)} no longer matches the pending checks' "
-                      "conditions and was not applied; " if stale else "")
+        for row in rows:
+            if (row.get("decision_key") in stale and row.get("component") == "verification"
+                    and row.get("correlation", {}).get("head_sha") != head):
+                changes[row["decision_key"]] = "HEAD"
+        stale_note = "".join(
+            f"the answer for {key} no longer matches the pending checks' conditions"
+            + (f" ({changes[key]} changed)" if changes.get(key) else "")
+            + " and was not applied; " for key in stale)
         return self.stop(
             f"Pending verification decisions ({len(requests)}); {stale_note}"
             "repeat --verification-answer for each check; unchanged resumes stay stopped.\n"
