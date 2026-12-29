@@ -274,12 +274,15 @@ class PlanRuntime:
                     self.plan_conclusion_reset = True
                     if self.verification_answers and self.start_from in {"review", "rereview"}:
                         self.plan_partial = True
+                # Check the reconciled obligations before restoring a plan that
+                # may predate a newly required audit.
+                security = self.execution_plan.stage("security")
                 self.verification_resume = (
                     self.start_from in self.api.RESUMES and record["stop_reason"] == "verification_unverified"
                     and same_policy
                     and same_head and self.plan_receipt_matches(record)
-                    and (not recovered.stage("security").selected
-                         or recovered.stage("security").state is ExecutionState.COMPLETED))
+                    and (not old_security.selected or old_security.state is ExecutionState.COMPLETED)
+                    and (not security.selected or security.state is ExecutionState.COMPLETED))
                 if self.verification_resume:
                     self.execution_plan = recovered
             except HistoryError:

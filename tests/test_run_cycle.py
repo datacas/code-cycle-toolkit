@@ -1297,7 +1297,11 @@ class NativeExecutionPlanTests(RunCycleTestCase):
                                     move_head=True)
 
     def test_622_answer_dispatches_review_for_pending_security(self):
-        self.outside_answer_fixture("added.py", "pass", 0, start="review", pending_security=True)
+        for bound in (False, True):
+            with self.subTest(bound=bound):
+                self.store = tm.Telemetry(self.home / f"security-{bound}.sqlite")
+                self.outside_answer_fixture("added.py", "pass", 0, start="review",
+                                            pending_security=True, bound=bound)
 
     def test_accepted_unverified_resume_keeps_normal_ci_failure_handling(self):
         self.verification_resume_fixture("unverified", accept=True, ci_failed=True)
@@ -1318,13 +1322,13 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         self.outside_answer_fixture("missing.py", "fail", 128)
 
     def outside_answer_fixture(self, path, result, exit_code, *, start=None, answer="outside",
-                               move_head=False, pending_security=False):
+                               move_head=False, pending_security=False, bound=False):
         """Answer `outside` with the real outside run and the real barrier."""
         import cycle_history as ch
         import cycle_session
         import verification_plan as vp
         from types import SimpleNamespace
-        fixture = self.home / f"outside-checkout-{start}-{answer}"
+        fixture = self.home / f"outside-checkout-{start}-{answer}-{bound}"
         fixture.mkdir(parents=True)
         repo = change_repository(fixture)
         head = git(repo, "rev-parse", "HEAD").decode().strip()
@@ -1341,7 +1345,7 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         comment = contract.ProviderComment(author="reviewer", id="1", body=contract.format_stage_evidence({
             "schema": 2, "repo": "owner/api", "change_request_id": "4", "stage": "review",
             "attempt_id": "attempt-review", "head_sha": head, "status": "APPROVED",
-            "finding_outcomes": [], **({} if start else receipt)}))
+            "finding_outcomes": [], **(receipt if bound or not start else {})}))
         current_head = head
         checks = SimpleNamespace(pull=lambda *_: rc.ci_gate.PullState("OPEN", current_head, "main", "task", True, "clean"))
 
