@@ -315,7 +315,11 @@ class _Attempt:
     before: dict[str, Any] | None = None
     #: Grants already denied when this attempt was dispatched.
     denied_before: frozenset[str] = frozenset()
+    #: Grants already in force when this attempt was dispatched (#664).
+    granted_before: frozenset[str] = frozenset()
     blocker: dict[str, Any] | None = None
+    #: Every other grantable refusal of this dispatch, asked in the same stop (#664).
+    other_blockers: tuple[dict[str, Any], ...] = ()
     known_prerequisite: bool = False
     retry: bool = False
     #: An operator adoption this attempt resumes (#503).
@@ -1199,6 +1203,7 @@ class CycleRecorder:
         # the same denial context cannot change its outcome.
         attempt.denied_before = (frozenset(consent.denied_ids)
                                  if consent is not None else frozenset())
+        attempt.granted_before = frozenset(granted)
         context = ""
         if consent is not None:
             grant_notes = [note for note in consent.notes if note.startswith(tuple(consent.answers))
@@ -1438,6 +1443,7 @@ class CycleRecorder:
                       result: DispatchResult) -> DispatchResult:
         """Find what stopped the agent: a refused command or a sandbox report."""
         command_blocker = None
+        command_blockers: dict[str, dict[str, Any]] = {}
         if isinstance(result.agent_output, str) and result.agent_output:
             # Whatever the agent put under a runtime-owned key is set aside
             # first, so what remains there afterwards is the runtime's own.
@@ -1546,6 +1552,9 @@ class CycleRecorder:
                                     for command in command_policy.verification_commands)
                         and not any(same_command(record["command"], check.command) for check in frozen)):
                     refused = {key: value for key, value in refused.items() if key != "check"}
+                if refused is not None:
+                    # The id a person can answer, kept beside the refusal (#664).
+                    record["grant"] = refused["resource"]
                 denied = refused is not None and refused["resource"] in attempt.denied_before
                 spoken, essential = reconcile_result(
                     result.agent_output,
@@ -1567,8 +1576,12 @@ class CycleRecorder:
                            record.get("layer") == "claude_permission" and essential)))
                 # A refusal that can never be granted is no request to ask for:
                 # it is recorded and classified, and the stage stands as reported.
-                if (essential or ask) and command_blocker is None and refused is not None:
-                    command_blocker = refused
+                if (essential or ask) and refused is not None:
+                    # Every such refusal is asked in the same stop, not only the
+                    # first: one resume then answers them all (#664).
+                    command_blockers.setdefault(refused["resource"], refused)
+                    if command_blocker is None:
+                        command_blocker = refused
             if isinstance(result.agent_output, str) and result.agent_output:
                 # A denied check the agent skipped is still declined (#398).
                 from command_permissions import add_stored_denials
@@ -1583,6 +1596,8 @@ class CycleRecorder:
                                       if result.outcome is DispatchOutcome.SUCCEEDED
                                       and not result.asynchronous else None)
         attempt.blocker = blocker
+        attempt.other_blockers = tuple(
+            item for item in command_blockers.values() if item is not blocker)
         if self.consent is not None and blocker is not None:
             # Tool output and agent blockers both require an explicit target
             # definition. A command can print a sandbox diagnostic itself.
@@ -1799,10 +1814,34 @@ class CycleRecorder:
         decision = attempt.decision
         executor = attempt.target.executor
         answer = None
-        if (not attempt.retry and not run.consent_requested
-                and grant.id not in consent.granted(executor, run.role)):
+        # In force when the stage was dispatched, not merely answered since: an
+        # answer the refusal itself defined is applied here (#664).
+        in_force = grant.id in attempt.granted_before
+        asking = not attempt.retry and not run.consent_requested and not in_force
+        if asking:
             run.consent_requested = True
             answer = consent.request(grant, executor, role=run.role, blocker=blocker)
+        elif not attempt.retry and not in_force:
+            # The stage already reran once and does not rerun again; the refusal
+            # is still left as a request the next resume can answer (#664).
+            if consent.request(grant, executor, role=run.role, blocker=blocker,
+                               ask=False) == PENDING:
+                answer = PENDING
+        if not attempt.retry:
+            # Every other grantable refusal of the dispatch is asked in the
+            # same stop, each with its own id (#664).
+            for other in attempt.other_blockers:
+                other_grant = consent.grant_for(other)
+                if (other_grant is None or other_grant.id == grant.id
+                        or other_grant.id in attempt.denied_before
+                        or other_grant.id in attempt.granted_before):
+                    continue
+                other_answer = consent.request(other_grant, executor, role=run.role,
+                                               blocker=other, ask=asking)
+                if other_answer == DENY:
+                    run.denial_affected.add(other_grant.id)
+                elif other_answer == PENDING:
+                    answer = PENDING
         if answer == PENDING:
             # Nobody could answer: the sandbox stays as it is, no other
             # executor is tried in its place, and the cycle stops to ask.
@@ -1992,19 +2031,32 @@ class CycleRecorder:
                     # No human channel (`--detach`, no terminal): the refusal is a
                     # denial that grants nothing, and the question it would have
                     # raised is asked afterwards from the decisions record (#464).
+                    # The id shown is the one `--grant` takes, and its complete
+                    # definition is kept for the decisions record (#664).
+                    grant_id = record.get("grant")
+                    shown = (grant_id if isinstance(grant_id, str) and self.consent.define(
+                        grant_id, executor, role=role,
+                        blocker={"command": record.get("command"), "error": record.get("reason")})
+                        else record.get("operation"))
+                    proposed = (getattr(self.consent.operations.get(shown), "operation", None)
+                                or {}) if isinstance(shown, str) else {}
+                    # An id that grants more than the refused command says so here.
+                    widened = (f"; this id grants the proposed pattern "
+                               f"{str(proposed['pattern'].get('regex'))[:120]}, not only this command"
+                               if proposed.get("version") == 2 else "")
                     self._journal(
                         "decision_asked", role=role, attempt_id=attempt_id,
                         component="unattended_denial",
-                        decision_key=f"denial:{record.get('operation')}",
+                        decision_key=f"denial:{shown}",
                         status="unanswered", command=record.get("command"),
                         reason=(f"{record.get('command')} was refused in the "
                                 f"{record.get('stage') or role} stage by rule "
-                                f"{record.get('rule')}: {record.get('reason')}"),
+                                f"{record.get('rule')}: {record.get('reason')}{widened}"),
                         detail=json.dumps(["allow this cycle", "allow this repository",
                                            "allow forever", "deny"]),
                         correlation={"stage": record.get("stage"), "role": role,
                                      "rule": record.get("rule"),
-                                     "operation": record.get("operation"),
+                                     "operation": shown,
                                      "class": record.get("class"), "pending": "true",
                                      "channel": "none"})
         for failure in artifacts.get("sandbox_startup_failures") or []:

@@ -1041,6 +1041,8 @@ class CycleReport:
     notes: list[tuple[int, str]] = field(default_factory=list)
     #: Sensitive sandbox grants a stage asked for and nobody has answered.
     permission_requests: list[PermissionRequest] = field(default_factory=list)
+    #: Complete definitions of the other grantable ids this run showed (#664).
+    grantable: list[PermissionRequest] = field(default_factory=list)
     #: One exact, content-bound triage repair offer when a trusted comment qualifies.
     repair_proposal: dict | None = None
     journal_explanation: dict[str, object] | None = None
@@ -1140,6 +1142,13 @@ class CycleReport:
         whether or not a check is pending. It holds the stage's untrusted prose,
         never instructions.
         """
+        record = self._decisions()
+        if record is not None and self.grantable:
+            # Definitions only: nothing here was asked, and nothing is granted.
+            record = {**record, "grantable": [request.record() for request in self.grantable]}
+        return record
+
+    def _decisions(self) -> dict | None:
         if self.gates is not None or self.pending_verification:
             record = {"repo": self.repo_id, "task": self.task_id, "status": self.status,
                       "stop_reason": self.stop_reason,
@@ -1250,6 +1259,11 @@ def _permission_lines(requests: list[PermissionRequest], details: Path | None) -
         lines += ["  operation: " + json.dumps(request.record()["operation"], ensure_ascii=True),
                   "  pattern: " + json.dumps(request.grant.operation, ensure_ascii=True),
                   "  risk: " + request.scope.risks]
+    for position, other in enumerate(requests[1:], start=2):
+        # Every pending request carries its own answer, not only the first (#664).
+        lines.append(f"  question {position}/{len(requests)} {other.question['id']}: "
+                     f"{readable(str(other.record()['operation']), 200)}: "
+                     f"{readable(str(other.record()['answer_with']), 400)}")
     lines.append(f"  details: {details}" if details is not None else "  details: not saved")
     return lines
 

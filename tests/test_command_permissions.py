@@ -627,6 +627,35 @@ class RefusedClaude(Talker):
             artifacts={} if allowed else {"permission_denials": ["stat /opt/runtime"]})
 
 
+class RefusedChecksClaude(Talker):
+    """An implementer refused every required check the policy does not allow yet (#664)."""
+
+    CHECKS = ("node --test tests/unit/a.test.mjs", "node tools/lint.mjs --check")
+
+    def __init__(self, later=()):
+        super().__init__("claude")
+        self.later = later
+
+    def dispatch(self, target, task, **kwargs):
+        self.dispatched.append(task)
+        policy = kwargs.get("command_policy")
+        if policy is not None and policy.role != "implement":
+            return ex.DispatchResult(ex.DispatchOutcome.SUCCEEDED, "claude", target,
+                start_state="started", process_exited=True, agent_output=block("APPROVED"))
+        # The later checks are met only once the first ones are allowed.
+        commands = self.CHECKS + (self.later if len(self.dispatched) > 1 else ())
+        refused = [command for command in commands
+                   if policy is None or not sp.check(command, policy).allowed]
+        checks = [{"id": f"check-{index}", "command": command, "required": True,
+                   "result": "unverified" if command in refused else "pass"}
+                  for index, command in enumerate(commands)]
+        return ex.DispatchResult(ex.DispatchOutcome.SUCCEEDED, "claude", target,
+            start_state="started", process_exited=True,
+            agent_output=block("BLOCKED" if refused else "IMPLEMENTED",
+                               tests={"ran": True, "version": 2, "checks": checks}),
+            artifacts={"permission_denials": refused} if refused else {})
+
+
 class RuntimeTests(RunCycleTestCase):
     def run_refusal(self, accessory=False, issue="406", **broker_kw):
         claude = RefusedClaude(accessory)
@@ -646,6 +675,68 @@ class RuntimeTests(RunCycleTestCase):
         self.assertEqual(cp.COMMAND_OPTIONS, report.permission_requests[0].question["options"])
         self.assertNotEqual("BLOCKED", report.status)
         self.assertEqual(1, len(claude.dispatched))
+
+    def run_refused_checks(self, later=(), **broker_kw):
+        claude = RefusedChecksClaude(later)
+        broker = grants.ConsentBroker("owner/api", platform="linux", task_id="664",
+                                      store=grants.ConsentStore(self.home / "consents.json"), **broker_kw)
+        profiles = router.load_profiles({"code_cycle": {"profiles": {
+            "deep_coder": {"primary": "claude:anthropic/claude-opus-5-5 high"},
+            "reviewer": {"primary": "claude:anthropic/claude-sonnet-5 high"}}}})
+        # The refused stage changed nothing, so its one rerun is safe.
+        with patch("cycle.effect_snapshot", return_value={
+                "dirty": False, "workspace": {}, "remote": "unchanged", "comments": []}):
+            report = rc.run_cycle("owner/api", "664", router.TaskSignals(), self.store,
+                registry=ex.Registry([claude]), availability={"claude": ex.Availability.READY},
+                profiles=profiles, issue_review="off", consent=broker)
+        return report, broker, claude
+
+    def test_664_an_attended_stage_is_asked_about_every_refused_check_before_one_rerun(self):
+        asked = []
+
+        def prompt(question):
+            asked.append(tuple(question["blocks"]))
+            return "cycle"
+
+        report, broker, claude = self.run_refused_checks(prompt=prompt)
+        self.assertEqual(2, len(set(asked)), asked)
+        self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
+        self.assertEqual(3, len(claude.dispatched))  # implement, its one rerun, review
+        self.assertFalse(broker.pending)
+
+    def test_664_the_answers_of_one_stop_unlock_every_refused_check_in_one_resume(self):
+        stopped, _, first = self.run_refused_checks()
+        self.assertEqual("permission_required", stopped.stop_reason)
+        self.assertEqual(1, len(first.dispatched))
+        self.assertEqual(2, len(stopped.permission_requests))
+        directory = self.home / "decisions"
+        self.assertIsNotNone(rc.save_decisions(stopped, directory))
+        answers = {request.grant.id: "persistent" for request in stopped.permission_requests}
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            report, broker, claude = self.run_refused_checks(
+                answers=answers, resume_requests=grants.load_resume_requests(
+                    directory, "owner/api", "664"),
+                prompt=lambda question: self.fail("asked again for an answered operation"))
+        self.assertNotIn("cannot apply", stderr.getvalue())
+        self.assertEqual(rc.APPROVED_END, report.status, report.stopped_because)
+        self.assertEqual(2, len(claude.dispatched))  # applied before dispatch: no refusal, no rerun
+
+    def test_664_a_new_refusal_after_the_rerun_still_stops_with_its_request(self):
+        # The stage reruns once per stage. A check refused only on that rerun
+        # used to end the cycle with no permission request at all.
+        asked = []
+
+        def prompt(question):
+            asked.append(question["id"])
+            return "cycle"
+
+        report, _, claude = self.run_refused_checks(
+            later=("node tools/late.mjs --check",), prompt=prompt)
+        self.assertEqual(2, len(asked))  # the rerun's refusal is recorded, not prompted
+        self.assertEqual("permission_required", report.stop_reason, report.stopped_because)
+        self.assertEqual(["node tools/late.mjs --check"],
+                         [item["operation"] for item in report.decisions_record()["permissions"]])
+        self.assertEqual(2, len(claude.dispatched))
 
     def test_ac6_completed_claude_stage_survives_accessory_refusal(self):
         report, broker, claude = self.run_refusal(accessory=True)
@@ -1189,10 +1280,12 @@ class ReconciledCycleTests(RunCycleTestCase):
 
     def cycle(self, denials, publication, *, completed="IMPLEMENTED", prompt=None,
               status="BLOCKED", start_from="implement", change_request_id=None,
-              history_remote=None, **fields):
+              history_remote=None, broker_kw=None, **fields):
         claude = PublishingClaude(denials, completed, fields, status=status)
         broker = grants.ConsentBroker("owner/api", platform="linux", prompt=prompt,
-                                      store=grants.ConsentStore(self.home / "consents.json"))
+                                      store=grants.ConsentStore(self.home / "consents.json"),
+                                      **(broker_kw or {}))
+        self.broker = broker
         profiles = router.load_profiles({"code_cycle": {"profiles": {
             "deep_coder": {"primary": "claude:anthropic/claude-opus-5-5 high"},
             "reviewer": {"primary": "claude:anthropic/claude-sonnet-5 high"}}}})
@@ -1317,6 +1410,163 @@ class ReconciledCycleTests(RunCycleTestCase):
         self.assertEqual(1, len(claude.dispatched))  # nothing was granted, nothing reran
         explained = report.journal_explanation["decisions"]
         self.assertTrue(any(item["component"] == "unattended_denial" for item in explained))
+
+    # -- #664: every refused mandatory check is asked for, and its id resumes --
+
+    CHECKS_664 = ("node --test tests/unit/a.test.mjs", "node tools/lint.mjs --check")
+
+    HELPER_664 = "node tools/generate.mjs"
+
+    def refused_checks(self, *, extra=(), **kwargs):
+        """An unattended stage refused two commands its own result calls required checks."""
+        checks = [{"id": f"check-{index}", "command": command, "required": True,
+                   "result": "unverified"} for index, command in enumerate(self.CHECKS_664)]
+        return self.cycle(
+            [{"tool": "Bash", "input": {"command": command}, "rule": "command_table"}
+             for command in (*self.CHECKS_664, *extra)],
+            published(remote_head=OTHER), completed=None,
+            tests={"ran": True, "version": 2, "checks": checks}, **kwargs)
+
+    def saved_record(self, record):
+        directory = self.home / "decisions"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "decisions-20261229T000000Z-1.json").write_text(
+            json.dumps(record), encoding="utf-8")
+        return grants.load_resume_requests(directory, "owner/api", "435")
+
+    def resumed(self, answers, requests, store="consents.json"):
+        broker = grants.ConsentBroker(
+            "owner/api", platform="linux", answers=dict(answers), resume_requests=requests,
+            task_id="435", store=grants.ConsentStore(self.home / store))
+        broker.prepare_answers("claude", "implement")
+        return broker
+
+    def test_664_two_refused_mandatory_checks_stop_once_with_one_grant_answer_each(self):
+        report, claude = self.refused_checks()
+        self.assertEqual("permission_required", report.stop_reason)
+        self.assertEqual(1, len(claude.dispatched))  # one stop, no rerun
+        record = report.decisions_record()
+        permissions = record["permissions"]
+        self.assertEqual(sorted(self.CHECKS_664), sorted(item["operation"] for item in permissions))
+        self.assertEqual(2, len({item["grant"] for item in permissions}))
+        for item in permissions:
+            self.assertEqual(f"--grant {item['grant']}=<answer>", item["answer_with"])
+            self.assertIsInstance(item["pattern"], dict)
+        self.assertEqual(["Q-001", "Q-002"], [question["id"] for question in record["questions"]])
+        self.assertEqual(2, record["decisions"])
+        # Every id a journal decision shows is one the same stop lets `--grant` answer.
+        shown = {item["key"].removeprefix("denial:") for item in self.pending_denials(report)}
+        self.assertEqual({item["grant"] for item in permissions}, shown)
+        for item in permissions:
+            self.assertIn(f"--grant {item['grant']}=", report.explain())
+
+    def test_664_every_id_of_the_stop_resumes_and_applies_before_the_dispatch(self):
+        report, _ = self.refused_checks()
+        directory = self.home / "decisions"
+        self.assertIsNotNone(rc.save_decisions(report, directory))
+        requests = grants.load_resume_requests(directory, "owner/api", "435")
+        answers = {item["grant"]: "persistent" for item in report.decisions_record()["permissions"]}
+        self.assertEqual(2, len(answers))
+        resumed = self.resumed(answers, requests)
+        self.assertFalse([note for note in resumed.notes if "cannot apply" in note], resumed.notes)
+        self.assertEqual(set(answers), set(resumed.granted("claude", "implement")))
+        allowed = [entry["operation"] for entry in resumed.command_entries("claude", "implement")
+                   if entry["decision"] == "allow"]
+        self.assertEqual(2, len(allowed))
+        # Persistent, because the stop showed each scope: the next run needs no answer.
+        later = self.resumed({}, ())
+        self.assertEqual(set(answers), set(later.granted("claude", "implement")))
+
+    def test_664_a_pending_decision_whose_id_grants_a_proposed_pattern_says_so(self):
+        # The id shown is the one `--grant` takes. When it is the agent's
+        # proposed pattern, the decision must not read as the one command.
+        command = self.CHECKS_664[0]
+        proposal = {"command": command, "pattern": r"node --test tests/unit/[a-z]+\.test\.mjs",
+                    "proposer": "implement stage", "justification": "unit test files",
+                    "positive": [command], "negative": ["node tools/lint.mjs --check"]}
+        report, _ = self.cycle(
+            [{"tool": "Bash", "input": {"command": command}, "rule": "command_table"}],
+            published(remote_head=OTHER), completed=None, command_pattern_proposals=[proposal],
+            tests={"ran": True, "version": 2, "checks": [
+                {"id": "check-0", "command": command, "required": True, "result": "unverified"}]})
+        (permission,) = report.decisions_record()["permissions"]
+        self.assertEqual(2, permission["pattern"]["version"], self.broker.notes)
+        (pending,) = self.pending_denials(report)
+        self.assertEqual(f"denial:{permission['grant']}", pending["key"])
+        self.assertIn("this id grants the proposed pattern", pending["question"])
+        self.assertIn("not only this command", pending["question"])
+
+    def journal_only_record(self):
+        """A stop whose record shows one id only as a journal decision, never as a request.
+
+        The first run journals both refusals; the second answers one of them
+        for that run alone, so its stop asks only about the other.
+        """
+        first, _ = self.refused_checks()
+        ids = {item["operation"]: item["grant"] for item in first.decisions_record()["permissions"]}
+        only = ids[self.CHECKS_664[1]]
+        report, _ = self.refused_checks(broker_kw={"answers": {only: "cycle"}, "task_id": "435"})
+        record = report.decisions_record()
+        self.assertNotIn(only, {item["grant"] for item in record["permissions"]})
+        self.assertIn(f"denial:{only}", {item["key"] for item in record["journal"]["decisions"]})
+        return record, only
+
+    def test_664_an_id_shown_only_as_a_journal_decision_resumes_from_its_recorded_definition(self):
+        record, only = self.journal_only_record()
+        self.assertEqual([(only, self.CHECKS_664[1])],
+                         [(item["grant"], item["operation"]) for item in record["grantable"]])
+        resumed = self.resumed({only: "persistent"}, self.saved_record(record))
+        self.assertFalse([note for note in resumed.notes if "cannot apply" in note], resumed.notes)
+        self.assertIn(only, resumed.granted("claude", "implement"))
+        self.assertIn(only, self.resumed({}, ()).granted("claude", "implement"))
+
+    def test_664_a_journal_decision_without_a_complete_definition_grants_nothing(self):
+        # Journal text is bounded and redacted: it never rebuilds an operation.
+        # A store with no earlier decision, so only the record could define it.
+        record, only = self.journal_only_record()
+        del record["grantable"]
+        resumed = self.resumed({only: "persistent"}, self.saved_record(record), store="empty.json")
+        self.assertTrue(any(only in note and "cannot apply" in note for note in resumed.notes),
+                        resumed.notes)
+        self.assertNotIn(only, resumed.granted("claude", "implement"))
+
+    def test_664_a_changed_recorded_definition_rebuilds_no_grant(self):
+        record, only = self.journal_only_record()
+        record["grantable"][0]["pattern"]["pattern"]["words"] = ["node", "tools/other.mjs"]
+        resumed = self.resumed({only: "persistent"}, self.saved_record(record), store="empty.json")
+        self.assertTrue(any(only in note and "Failed scope" in note for note in resumed.notes),
+                        resumed.notes)
+        self.assertFalse(resumed.command_entries("claude", "implement"))
+
+    def test_664_a_second_stop_after_an_unmatched_grant_still_lists_its_permissions(self):
+        unmatched = "command_" + "0" * 64
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            report, claude = self.refused_checks(
+                broker_kw={"answers": {unmatched: "persistent"}, "task_id": "435"})
+        self.assertEqual("permission_required", report.stop_reason)
+        permissions = report.decisions_record()["permissions"]
+        self.assertEqual(sorted(self.CHECKS_664), sorted(item["operation"] for item in permissions))
+        # Reported before the stage is dispatched, and promising nothing.
+        self.assertIn(f"Resume grant preflight: {unmatched}: resume grant cannot apply", stderr.getvalue())
+        self.assertNotIn("the next refusal records", stderr.getvalue())
+        self.assertIn("Resume grant preflight", claude.dispatched[0])
+
+    def test_664_an_answer_for_an_unrecorded_id_applies_when_the_stage_meets_that_refusal(self):
+        # The incident's second run: the answer named a real operation that no
+        # record defined. It must apply when the refusal defines it, never end
+        # as a stop with no permission request.
+        first, _ = self.refused_checks()
+        ids = {item["operation"]: item["grant"] for item in first.decisions_record()["permissions"]}
+        self.setUp()
+        answered = ids[self.CHECKS_664[1]]
+        report, claude = self.refused_checks(
+            broker_kw={"answers": {answered: "cycle"}, "task_id": "435"})
+        self.assertEqual("permission_required", report.stop_reason, report.stopped_because)
+        record = report.decisions_record()
+        self.assertEqual([self.CHECKS_664[0]], [item["operation"] for item in record["permissions"]])
+        self.assertIn(answered, self.broker.granted_ids)
+        # Its definition is recorded now, so the same answer persists on the next resume.
+        self.assertEqual([answered], [item["grant"] for item in record["grantable"]])
 
     def test_493_an_unresolvable_compose_check_leaves_no_pending_question(self):
         # No identity means no grant: the refusal names its cause and the check
@@ -1478,10 +1728,12 @@ class PublishingClaude(Talker):
         super().__init__("claude")
         self.denials, self.completed, self.fields = denials, completed, fields
         self.status = status
+        self.policies = []
 
     def dispatch(self, target, task, **kwargs):
         self.dispatched.append(task)
         policy = kwargs.get("command_policy")
+        self.policies.append(policy)
         if policy is not None and policy.role == "rereview":
             return ex.DispatchResult(ex.DispatchOutcome.SUCCEEDED, "claude", target,
                 start_state="started", process_exited=True,

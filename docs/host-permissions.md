@@ -881,12 +881,50 @@ could never match again. The question offers this cycle or a pattern grant.
 A Claude host-layer refusal of such a read, which the toolkit does not decide,
 is recorded as a host limit; after a valid receipt it never repeats the review.
 
+### Several refused checks in one stage (#664)
+
+<a id="several-refused-checks-in-one-stage-664"></a>
+
+A stage can be refused more than one command it needs. The stop then asks for
+all of them at once, so one resume answers them all:
+
+- Every grantable refusal that the runtime would ask about, such as a refused
+  mandatory check, becomes its own permission request in the same stop. The
+  decisions record lists each one in `permissions` with its complete
+  definition (`pattern`, `effective_scope`, `risks`) and its own
+  `answer_with`, and its `decisions` count is their number. The report prints
+  the first question in full and one line with the `--grant` answer for each
+  of the others.
+- An attended run is asked about each of them before the stage reruns once.
+  If any is left unanswered, the cycle stops with those still pending; the
+  answers already given stay stored.
+- A stage reruns once after an answer. A command refused only on that rerun
+  does not rerun the stage again, and it is still recorded as a pending
+  request, so the stop never ends with an empty `permissions` while the
+  refusal is grantable.
+- The id a pending decision shows (`denial:command_<sha256>`) is the id
+  `--grant` takes. An id the record shows without asking about it, for
+  example an operation answered for that run only, has its complete
+  definition under `grantable`. `grantable` holds definitions only: nothing in
+  it was asked and nothing in it is granted.
+- When the id grants a pattern the stage proposed, and not only the refused
+  command, the pending decision says so and names the pattern. The complete
+  pattern and its risks are in the decisions record.
+
+On the next run, `--grant` accepts any id listed in `permissions` or
+`grantable` of this work item's decisions records and applies it before the
+stage is dispatched. The grant is rebuilt from that recorded definition, never
+from the journal's bounded and redacted text, and only when it still produces
+the same id, scope and risks. A record without a complete definition rebuilds
+nothing. The scope limits are unchanged: a role-bound operation stays bound to
+its role, and a `forever` answer never reaches a review role.
+
 ### Resume answers that cannot apply
 
 A `--grant command_<id>=<answer>` is applied before the resumed operation when
-the work item's decision record still holds that request. When it cannot apply,
-the preflight note names which lookup failed, and the answer is never treated
-as applied:
+the work item's decisions record holds that id's definition. When it cannot
+apply, the preflight note is printed before the stage is dispatched, names which
+lookup failed, and the answer is never treated as applied:
 
 - `Failed lookup`: no permission request with that id is recorded for this
   repository and work item; the id is missing or belongs to another one;
@@ -895,9 +933,13 @@ as applied:
 - `no scope for <executor>/<platform>`: the grant was asked for another
   executor or platform.
 
-Omit the answer and rerun: the next refusal records the current id, and
-`cycle_journal.py permissions` lists the decisions in force. A repeated resume
-with the same answer keeps its recorded scope and never widens it.
+Nothing is stored for an answer that cannot apply. It is kept for that run
+only: if a stage is then refused exactly that operation, the answer applies to
+it there, and the stop records the operation's definition under `grantable` so
+the same answer persists on the next resume. Check the id against the latest
+decisions record; `cycle_journal.py permissions` lists the decisions in force.
+A repeated resume with the same answer keeps its recorded scope and never
+widens it.
 
 ## Reviewers verify in a confined clone
 
@@ -1094,8 +1136,10 @@ refusal in such a run, not only `--detach` (#464):
    records it for every refused command with its command, stage, role, rule,
    reason and runtime class (`denial_classification`), and as a pending
    decision (`decision_asked`, component `unattended_denial`, status
-   `unanswered`). The decisions record of the cycle lists it afterwards, and
-   `--grant command_<sha256>=…` answers it on the next run. A denial of an
+   `unanswered`). The decisions record of the cycle lists it afterwards with
+   its complete definition, and `--grant command_<sha256>=…` answers it on the
+   next run ([Several refused checks in one stage](#several-refused-checks-in-one-stage-664)).
+   A denial of an
    inherited MCP tool is classified but never pending: it is a host limit
    ([Inherited MCP tools](#inherited-mcp-tools-486)).
 3. **An incidental denial continues.** A stage whose work is done, whose
@@ -1103,7 +1147,8 @@ refusal in such a run, not only `--detach` (#464):
    redundant keeps its status. The checks it could not run stay `not_verified`.
 4. **An essential denial stops the cycle** with `HUMAN_INTERVENTION`
    (`stop_reason=permission_required`), naming the command, the pending
-   decision and the `--grant` that answers it. `docker_host` and
+   decision and the `--grant` that answers it. Several essential denials of
+   one stage stop it once, each with its own request (#664). `docker_host` and
    configured-check consent keep `permission_required`; they are persisted as
    pending and the cycle never waits for them.
 5. **Sandbox limits are unchanged.** A missing socket, `bubblewrap` or network
