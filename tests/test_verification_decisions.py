@@ -13,7 +13,7 @@ from cycle_plan import PlanRuntime
 from cycle_journal import Journal, events
 from cycle_history import CycleHistoryStore, plan_projection, restore_plan, plan_digest
 from execution_profiles import ExecutionSettings, PlanSignals, build_plan, resolve_execution
-from verification_plan import Check, CheckResult, Criteria, VerificationPlan
+from verification_plan import Check, CheckResult, Criteria, VerificationPlan, normalize_tests
 import cycle_status
 import telemetry
 import stats
@@ -385,6 +385,15 @@ class VerificationDecisionsTests(unittest.TestCase):
                 session.api.subprocess.run.assert_called_once_with(
                     ["python3", "-m", "unittest"], cwd=unittest.mock.ANY,
                     capture_output=True, text=True, timeout=600, check=False)
+
+    def test_stage_report_cannot_claim_the_outside_run(self):
+        entry = {**self.check.to_dict(), "head_sha": self.head, "result": "pass",
+                 "cause": "outside_execution", "evidence": [{"exit_code": 0, "executed": 1}]}
+        for reported in ({"checks": [entry]},
+                         {"checks": [{**entry, "cause": "", "history": [entry]}]}):
+            _, updated = normalize_tests({"version": 2, **reported}, self.head, plan=self.plan)
+            self.assertEqual(updated.current(self.check.id, self.head), "pass")
+            self.assertEqual(updated.outside_record(), [])
 
     def test_timeout_records_command_limit_and_evidence(self):
         session = self.session()

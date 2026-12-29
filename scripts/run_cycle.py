@@ -1050,6 +1050,9 @@ class CycleReport:
     execution_plan: dict[str, Any] | None = None
     pending_verification: list[dict[str, Any]] = field(default_factory=list)
     verification_questions: list[dict[str, Any]] = field(default_factory=list)
+    #: Frozen checks the runtime ran outside the stage (#582), each with the
+    #: SHA it ran on and its result.
+    outside_verification: list[dict[str, Any]] = field(default_factory=list)
     #: The CI state and local verification of a stop local verification caused
     #: (#399): two separate facts, and the readiness they leave.
     gates: dict[str, Any] | None = None
@@ -1111,6 +1114,8 @@ class CycleReport:
             lines.append(_gates_line(self.gates))
         for item in self.pending_verification:
             lines.append(f"  not_verified: {item['check']} ({item['command']}) HEAD={item['head_sha']} cause={item['cause']} decision={item['decision']}")
+        for item in self.outside_verification:
+            lines.append(f"  outside_verification: {item['check']} ({item['command']}) HEAD={item['head_sha']} result={item['result']} exit_code={item['exit_code']}")
         if self.review_provenance is not None:
             lines.append(f"  review_provenance: {self.review_provenance}")
         if self.reason:

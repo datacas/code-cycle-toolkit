@@ -405,6 +405,18 @@ class CheckResult:
             raise _invalid_field("result", self.result, "pass when all exit_code values are 0, otherwise fail")
 
 
+#: The cause of a result the runtime itself produced by running a frozen check
+#: outside the stage (#582). No stage report may claim it.
+OUTSIDE_CAUSE = "outside_execution"
+
+
+def _stage_reported(result: CheckResult) -> CheckResult:
+    """A stage's result without the runtime's own cause."""
+    if result.cause != OUTSIDE_CAUSE:
+        return result
+    return replace(result, cause="unverified" if result.result == "unverified" else "")
+
+
 @dataclass(frozen=True)
 class VerificationPlan:
     criteria: Criteria
@@ -478,6 +490,14 @@ class VerificationPlan:
         plan = replace(self, results=(*self.results, result))
         plan.validate()
         return plan
+
+    def outside_record(self) -> list[dict[str, Any]]:
+        """Every outside-stage run this plan holds, each bound to its own HEAD."""
+        commands = {check.id: check.command for check in self.checks}
+        return [{"check": result.id, "command": commands[result.id], "head_sha": result.head_sha,
+                 "result": result.result, "exit_code": result.evidence[0]["exit_code"]}
+                for result in self.results
+                if result.cause == OUTSIDE_CAUSE and result.result in {"pass", "fail"}]
 
     def binding(self, check_id: str) -> dict[str, Any]:
         check = next(check for check in self.checks if check.id == check_id)
@@ -769,7 +789,7 @@ def normalize_tests(tests: Mapping[str, Any], head_sha: str, *,
             prior = CheckResult.from_dict({**previous, "id": check.id},
                                           label=f"checks[{index}].history[{history_index}]")
             if prior not in plan.results:
-                plan = plan.record(prior)
+                plan = plan.record(_stage_reported(prior))
         for position, item in enumerate(
                 _as_items(entry.get("evidence"), f"checks[{index}].evidence", singleton=True)):
             if not isinstance(item, Mapping):
@@ -812,7 +832,7 @@ def normalize_tests(tests: Mapping[str, Any], head_sha: str, *,
                                      item.get("command", _MISSING),
                                      "the frozen check command " + safe_value("command", check.command))
         if result not in plan.results:
-            plan = plan.record(result)
+            plan = plan.record(_stage_reported(result))
         if result.head_sha == head_sha and result.result != "unverified":
             evidence_view.extend({**item, "command": check.command, "level": check.level}
                                  for item in result.evidence)
