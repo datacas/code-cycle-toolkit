@@ -31,7 +31,8 @@ time limit records cause `time_limit`, `limit_seconds` (the stage's limit) and
 [Configuration](configuration.md#verification-timeouts)) for each required
 check it left unverified on the HEAD it was checking.
 
-The runtime stops with `HUMAN_INTERVENTION` and asks one check at a time. When a
+The runtime stops once with `HUMAN_INTERVENTION` and lists every unanswered
+required check, its cause, its decision key and the available answers. When a
 cycle workspace and runnable configured command are available, the choices are
 to accept it as `not_verified` or let the runtime run the frozen check. Otherwise
 the question and command offer `accept` alone. `outside` runs the exact configured
@@ -42,7 +43,9 @@ accept an unexecuted claim. The stored plan keeps that result with cause
 `outside_execution`, its SHA and exit code, and the final report lists it as
 `outside_verification` (see [Verification](verification.md)). Answer on resume with
 `--verification-answer verification:<digest>=accept` or, when offered,
-`=outside`, using the key printed in the decision. The question and answer live
+`=outside`, using the key printed in the decision. Repeat `--verification-answer`
+for each check in the same resume command. A partial reply leaves only the
+unanswered decisions pending. Each question and answer lives
 in the journal, bound to the check definition, HEAD, cause and relevant
 conditions (time limit, the configured command policy and the granted permission
 scopes). Commands restored from earlier runs and the time a permission was
@@ -181,9 +184,18 @@ The verification contract contains:
 `extend_verification()` returns a new owning revision and preserves result
 history. `VerificationPlan.extend()` freezes command, executor, profile,
 context and provenance, allows additions/promotions, and retains omitted
-entries. `record()` appends results with a binding to the frozen identity,
+entries. When a completed code stage uses a fallback on another executor, the
+runtime transfers ownership before normalizing the report. The next plan
+revision carries the new executor and profile even for omitted checks.
+The optional `previous_owners` list records each transferred check's ID and
+prior executor/profile pairs. A later completed code stage on a different
+executor transfers those checks again, including after resume. Plans without
+the list start with no recorded transfers.
+`record()` appends results with a binding to the frozen identity,
 configuration digest and provenance. `current()` chooses the latest executed
-`pass` or `fail` matching that binding and HEAD. Later permission stops, omitted
+`pass` or `fail` matching the current or a recorded prior owner for that check.
+The HEAD, command, context, level, configuration and provenance must still
+match. Later permission stops, omitted
 checks and time limits without execution cannot supersede executed evidence.
 A later executed failure supersedes a pass; a subsequent executed pass supersedes
 that failure. With no executed evidence, the latest matching unexecuted attempt

@@ -144,6 +144,63 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(plan.current("check-1", HEAD), expected)
             self.assertEqual(len(plan.results), len(states))
 
+    def test_fallback_preserves_history_obligations_and_runtime_owned_checks(self):
+        runtime = check(id="runtime-check", executor="runtime", profile="runtime")
+        plan = self.plan().extend((runtime,)).record(result())
+        transferred = plan.transfer_to_fallback("claude", "cheap_coder")
+        self.assertEqual(transferred.checks, (check(executor="claude", profile="cheap_coder"), runtime))
+        self.assertEqual(transferred.results, plan.results)
+        self.assertEqual(transferred.results[0].binding["executor"], "codex")
+        self.assertEqual(transferred.current("check-1", HEAD), "pass")
+        self.assertEqual(transferred.current("check-1", OTHER), "unverified")
+
+    def test_omitted_checks_keep_executed_evidence_across_handoffs_and_resume(self):
+        from cycle_history import plan_digest, plan_projection, restore_plan
+
+        owner = profiles.build_plan(profiles.resolve_execution(
+            profiles.ExecutionSettings(), profiles.ExecutionSettings()), repository="o/r", work_item="591")
+        for state, newer in (("pass", "fail"), ("fail", "pass")):
+            with self.subTest(state=state):
+                plan = self.plan().record(result(state))
+                transferred = plan.transfer_to_fallback("claude", "cheap_coder")
+                normalized, updated = vp.normalize_tests(
+                    {"version": 2, "conclusion": "verified", "checks": []}, HEAD, plan=transferred,
+                    dispatched_executor="claude", dispatched_profile="cheap_coder")
+                assert updated is not None
+                self.assertEqual(normalized["checks"][0]["selection"]["index"], 0)
+                self.assertEqual(normalized["conclusion"], "failed" if state == "fail" else "verified")
+                payload = plan_projection(replace(owner, verification=updated))
+                resumed = restore_plan({"payload": payload, "digest": plan_digest(payload)},
+                                       (check().command,))
+                restored = resumed.verification
+                assert restored is not None
+                self.assertEqual(restored.current("check-1", HEAD), state)
+                self.assertEqual(restored.current("check-1", OTHER), "unverified")
+                changed = replace(restored, criteria=replace(restored.criteria, content_sha256="c" * 64))
+                self.assertEqual(changed.current("check-1", HEAD), "unverified")
+                rerun = restored.record(result(newer))
+                primary = rerun.transfer_to_fallback("codex", "deep_coder", used_fallback=False)
+                self.assertEqual(primary.current("check-1", HEAD), newer)
+                self.assertEqual(primary.results[0].binding, restored.results[0].binding)
+
+    def test_primary_only_reclaims_transferred_checks(self):
+        plan = self.plan().transfer_to_fallback("claude", "cheap_coder")
+        added = check(id="new", executor="claude", profile="cheap_coder")
+        plan = plan.extend((added,))
+        primary = plan.transfer_to_fallback("codex", "deep_coder", used_fallback=False)
+        self.assertEqual(primary.checks, (check(), added))
+        self.assertEqual(primary.transfer_to_fallback("codex", "deep_coder", used_fallback=False), primary)
+
+    def test_stage_cannot_supply_new_evidence_for_a_previous_owner(self):
+        plan = self.plan().record(result("fail"))
+        transferred = plan.transfer_to_fallback("claude", "cheap_coder")
+        prior = replace(result("pass"), binding=plan.binding("check-1"))
+        normalized, _ = vp.normalize_tests(
+            {"version": 2, "conclusion": "verified",
+             "checks": [report("unverified", history=[prior.to_dict()])]}, HEAD, plan=transferred,
+            dispatched_executor="claude", dispatched_profile="cheap_coder")
+        self.assertEqual(normalized["conclusion"], "failed")
+
     def test_binding_refuses_other_identity_configuration_and_provenance(self):
         plan = self.plan().record(result())
         for field, value in (("command", "python3 -m unittest other"),
@@ -699,6 +756,54 @@ class ResultTests(unittest.TestCase):
 
 
 class CriteriaGateTests(RunCycleTestCase):
+    def test_resolve_fallback_then_primary_own_checks_reported_with_pre_dispatch_identity(self):
+        configured = replace(vp.configured_check(check().command, "codex", "cheap_coder"),
+                             criteria=("AC-1",))
+        checks = [configured, check()]
+        returned_head = "c" * 40
+
+        def tests(head, owners=checks):
+            return {"version": 2, "conclusion": "verified", "checks": [
+                {**item.to_dict(), **result(id=item.id, head=head).to_dict()} for item in owners]}
+
+        class Primary(Talker):
+            fallback_used = False
+
+            def dispatch(self, target, task, **kw):
+                if "cc-resolve-comments" in task:
+                    if not self.fallback_used:
+                        self.fallback_used = True
+                        return ex.DispatchResult(
+                            ex.DispatchOutcome.FAILED, self.name, target,
+                            error_code="unsupported_effort", start_state="not_started",
+                            process_exited=True)
+                    transferred = [replace(item, executor="claude", profile="cheap_coder")
+                                   for item in checks]
+                    self.body = block("RESOLVED", head_sha=returned_head,
+                                      tests=tests(returned_head, transferred))
+                return super().dispatch(target, task, **kw)
+
+        class Fallback(Sequence):
+            def spoken(self, task):
+                if "cc-resolve-comments" in task:
+                    return block("RESOLVED", head_sha=OTHER, tests=tests(OTHER))
+                return super().spoken(task)
+
+        fallback = Fallback("claude", [block("CHANGES_REQUESTED"), block("CHANGES_REQUESTED"),
+                                      block("APPROVED")])
+        run = self.run_cycle(Primary("codex", block("IMPLEMENTED", head_sha=HEAD, tests=tests(HEAD))),
+                             fallback, allowed_test_command=configured.command,
+                             work_item_provider="github", work_item_repository="owner/issues")
+        self.assertTrue(run.stages[2].decision.used_fallback, run.explain())
+        self.assertEqual(run.stages[2].result.executor, "claude")
+        self.assertFalse(run.stages[4].decision.used_fallback, run.explain())
+        self.assertEqual(run.stages[4].result.executor, "codex")
+        self.assertFalse(run.verification_questions, run.explain())
+        verdicts = [row["payload"] for row in self.rows() if row["role"] == "resolve"
+                    and row["payload"].get("record_kind") == "verdict"]
+        self.assertEqual([verdict.get("verification") for verdict in verdicts],
+                         ["verified", "verified"], run.explain())
+
     def test_gate_runs_for_every_issue_review_mode_and_difficulty_before_dispatch(self):
         for mode in ("off", "auto"):
             for provider in ("github", "plane", "jira"):

@@ -60,6 +60,52 @@ class VerificationDecisionsTests(unittest.TestCase):
         asked = events(self.path, "owner/repo", task_id="414", kinds=("decision_asked",))
         self.assertEqual(len(asked), 1)
 
+    def test_all_pending_keys_in_one_stop_and_partial_resume(self):
+        plan = self.plan
+        for index in range(6):
+            check = replace(self.check, id=f"extra-{index}", command=f"manual:extra-{index}")
+            plan = plan.extend((check,)).record(CheckResult(check.id, self.head, "unverified", cause="manual"))
+        session = self.session(plan)
+        session.cwd = "/cycle/workspace"
+        self.assertEqual(session.verification_decision(self.head), "stopped")
+        session.stop.assert_called_once()
+        questions = session.report.verification_questions
+        keys = [question["id"] for question in questions]
+        self.assertEqual(len(set(keys)), 7)
+        self.assertEqual([q["blocks"][0] for q in questions], [check.id for check in plan.checks])
+        self.assertEqual([item["decision_key"] for item in session.report.pending_verification], keys)
+        message = session.stop.call_args.args[0]
+        for key in keys:
+            self.assertIn(f"--verification-answer {key}=accept", message)
+        self.assertIn(f"{keys[0]}=outside", message)
+        self.assertNotIn(f"{keys[1]}=outside", message)
+        resumed = self.session(plan, answers={key: "accept" for key in keys[1::2]})
+        resumed.cwd = session.cwd
+        self.assertEqual(resumed.verification_decision(self.head), "stopped")
+        self.assertEqual([q["id"] for q in resumed.report.verification_questions], keys[::2])
+        self.assertNotIn("no longer matches", resumed.stop.call_args.args[0])
+        accepted = self.session(plan, answers={key: "accept" for key in keys[::2]})
+        self.assertIsNone(accepted.verification_decision(self.head))
+        self.assertEqual([item["decision"] for item in accepted.report.pending_verification], ["accept"] * 7)
+        asked = events(self.path, "owner/repo", task_id="414", kinds=("decision_asked",))
+        self.assertEqual(len(asked), 7)
+
+    def test_outside_answers_run_once_before_remaining_questions(self):
+        plan = self.plan.extend((replace(self.check, id="second"), replace(self.check, id="third")))
+        session = self.session(plan)
+        session.cwd = "/cycle/workspace"
+        session.verification_decision(self.head)
+        first, second, third = [question["id"] for question in session.report.verification_questions]
+        resumed = self.session(plan, answers={first: "outside", second: "outside"})
+        resumed.cwd = session.cwd
+        resumed.plan_conclusion = "not_verified"
+        resumed.run_outside_verification = Mock(return_value=None)
+        self.assertEqual(resumed.verification_decision(self.head), "stopped")
+        self.assertEqual([call.args[3] for call in resumed.run_outside_verification.call_args_list],
+                         [first, second])
+        self.assertEqual([q["id"] for q in resumed.report.verification_questions], [third])
+        self.assertNotIn("no longer matches", resumed.stop.call_args.args[0])
+
     def test_acceptance_persists_without_changing_verification_or_plan(self):
         session = self.session()
         before = session.execution_plan.to_dict()

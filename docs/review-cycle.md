@@ -73,6 +73,12 @@ remedies are a fallback for a stage without the
 
 ### Asking for decisions
 
+Verification decisions use a single stop with all pending keys. Answer them
+with repeated `--verification-answer` arguments as described in the
+[execution plan](execution-plan.md#required-verification-that-cannot-complete).
+
+For other decisions, the following process applies.
+
 A stop that needs a person — `NEEDS_REFINEMENT`, a decision behind `HUMAN_INTERVENTION` or `BLOCKED`, a missing provider value, a `needs_clarification` finding — does not end with everything at once. Every cycle skill and `cc-provider-bootstrap` share one *Asking the user* section: one summary line with the number of decisions, then the questions **one at a time**, the one that settles the most first. Each has one or two sentences of context, two to four options with the recommended one first, and a free-text answer. The host's interactive question tool is used when it has one (`AskUserQuestion` in Claude Code, the coordinator's question channel in an orchestrated run); otherwise one numbered question per message. Findings, evidence, and proposed edits stay available on request. `run_cycle.py` is not interactive, so it prints the first question only and writes the rest to `decisions/decisions-<stamp>-<pid>.json` beside the telemetry database, readable by its owner only; the coordinator reads the next question and the details from there.
 
 A delegated stage returns its questions as a `questions` list in its structured result, so the coordinator asks them without re-deriving them from prose:

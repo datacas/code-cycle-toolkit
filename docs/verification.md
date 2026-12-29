@@ -293,8 +293,10 @@ leaves out part of its identity (`command`, `executor`, `profile`, `context`,
 `required`, `level`, `criteria`) is the same check: the runtime takes the missing
 fields from the frozen one. For stage reports, executor and profile values are
 also compared with the dispatch record maintained by the runtime. The stored
-check keeps its concrete frozen executor/profile; agent-reported values cannot
-replace them. A `runtime` placeholder has no concrete identity yet, so the
+check keeps its concrete frozen executor/profile unless the runtime records a
+completed fallback dispatch or a later handoff of the same check. Agent-reported
+values cannot replace them.
+A `runtime` placeholder has no concrete identity yet, so the
 runtime binds it to the trusted dispatch before storing the check. The result's
 `dispatch` records that dispatch and any `executor_mismatch` or
 `profile_mismatch` with expected and observed values. It records a differing
@@ -307,6 +309,23 @@ is recorded but does not invalidate a passing result. The runtime evaluates
 each check independently, so a mismatch does not erase other checks in the
 same report. Other identity fields that the report supplies still have to
 match.
+
+When implement, resolve or rereview completes on a fallback executor, the
+runtime transfers checks owned by other agents to the executor and profile
+that ran the stage. It does this before comparing the report with the plan,
+so the agent can echo the original identity it received. The transfer keeps
+each ID, command, context, level, obligation and criterion link. Runtime-owned
+checks and checks already owned by that executor retain their identity.
+When a later completed code stage runs on another executor, it takes ownership
+of previously transferred checks. For example, a Codex resolve can take back
+checks from a Claude fallback after quota recovers. An ordinary dispatch still
+records a mismatch for a check owned by another executor with no transfer.
+
+Earlier results keep their original bindings. The latest executed pass or fail
+on the current HEAD remains effective across handoffs, even when the new owner
+omits the check. A new execution supersedes it. A check with no matching
+execution stays pending under its new owner.
+
 A tests block the runtime cannot read at all never ends the cycle `BLOCKED`:
 the stage's report is accepted, a note and a warning name the field, its checks
 stay `not_verified`, and the verification barrier asks about them at the end like
@@ -375,7 +394,10 @@ boundary run can still be recorded as missing for completed code work.
 The native driver's final barrier prevents `READY_FOR_MANUAL_MERGE` while a
 required check is `unverified`, criteria remain uncovered, or required security
 verification was omitted. It stops once with `HUMAN_INTERVENTION` and
-`stop_reason: verification_unverified`. Failed checks retain their failure;
+`stop_reason: verification_unverified`. The stop and its decision record list
+all unanswered required checks with their individual keys. Repeat
+`--verification-answer` once per key on resume. The runtime keeps accepted
+answers and asks only for the remaining decisions. Failed checks retain their failure;
 blocked, omitted, missing-tool, inconclusive and environment causes remain
 distinguishable metadata. `CI_PASSED` never turns an unverified local check into
 pass. See [Execution plan](execution-plan.md) for persistence and receipt identity.
@@ -410,8 +432,8 @@ Resume is idempotent. The configured test command is recognized in a stored plan
 by its plain command or by its command digest, so an unrestored plan, whose
 commands are `sha256:` fingerprints, does not gain a second
 `configured-test-<digest>` check. Consecutive resumes of the same change request
-keep the same check identities, results and obligations, and a frozen identity is
-never rewritten.
+keep the same check identities, results, obligations and ownership history.
+Completed code stages can transfer ownership as described above.
 
 A check's execution identity is its `command`, `executor`, `profile`, `context`
 and `level`. `provenance` and `reason` only describe it: the history store
@@ -428,7 +450,8 @@ still bound and the others stay inert fingerprints. Every check, obligation and
 earlier result is kept; the plan is recorded as `partial` and each check gets
 an unexecuted recovery attempt on the current HEAD. The effective result is the
 latest executed `pass` or `fail` matching the HEAD, frozen identity, configuration
-and provenance. Unexecuted attempts never supersede executed evidence, and a
+and provenance, including any recorded prior owner of that check. Unexecuted
+attempts never supersede executed evidence, and a
 later executed failure always supersedes a pass. The full append-only history
 and the selected entry's index and reason remain available in normalized reports.
 An agent cannot bind a fingerprint by
