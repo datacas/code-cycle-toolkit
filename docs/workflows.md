@@ -306,6 +306,8 @@ cycles consume the same plan and record revisions as those conditions become
 known. See [Execution profiles](configuration.md#execution-profiles).
 
 A required unverified check stops the cycle with `verification_unverified`.
+The stop lists all pending verification keys. Repeat `--verification-answer`
+for each decision on the same resume command.
 `--from rereview --pr <n>` recovers the plan and, when HEAD and receipt match,
 runs only pending required checks through one isolated `cc-verify` dispatch.
 It reuses an unchanged clean review. It does not repeat publications or loop

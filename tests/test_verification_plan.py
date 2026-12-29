@@ -144,6 +144,16 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(plan.current("check-1", HEAD), expected)
             self.assertEqual(len(plan.results), len(states))
 
+    def test_fallback_preserves_history_obligations_and_runtime_owned_checks(self):
+        runtime = check(id="runtime-check", executor="runtime", profile="runtime")
+        plan = self.plan().extend((runtime,)).record(result())
+        transferred = plan.transfer_to_fallback("claude", "cheap_coder")
+        self.assertEqual(transferred.checks, (check(executor="claude", profile="cheap_coder"), runtime))
+        self.assertEqual(transferred.results, plan.results)
+        self.assertEqual(transferred.results[0].binding["executor"], "codex")
+        self.assertEqual(transferred.current("check-1", HEAD), "unverified")
+        self.assertEqual(transferred.current("check-1", OTHER), "unverified")
+
     def test_binding_refuses_other_identity_configuration_and_provenance(self):
         plan = self.plan().record(result())
         for field, value in (("command", "python3 -m unittest other"),
@@ -699,6 +709,41 @@ class ResultTests(unittest.TestCase):
 
 
 class CriteriaGateTests(RunCycleTestCase):
+    def test_resolve_fallback_owns_frozen_checks_reported_with_original_identity(self):
+        from test_cycle import ScriptedAdapter
+
+        configured = replace(vp.configured_check(check().command, "codex", "cheap_coder"),
+                             criteria=("AC-1",))
+        checks = [configured, check()]
+
+        def tests(head):
+            return {"version": 2, "conclusion": "verified", "checks": [
+                {**item.to_dict(), **result(id=item.id, head=head).to_dict()} for item in checks]}
+
+        class Primary(Talker):
+            def dispatch(self, target, task, **kw):
+                if "cc-resolve-comments" in task:
+                    return ScriptedAdapter("codex", outcomes=[
+                        (ex.DispatchOutcome.BLOCKED, "operating_quota")]).dispatch(target, task, **kw)
+                return super().dispatch(target, task, **kw)
+
+        class Fallback(Sequence):
+            def spoken(self, task):
+                if "cc-resolve-comments" in task:
+                    return block("RESOLVED", head_sha=OTHER, tests=tests(OTHER))
+                return super().spoken(task)
+
+        fallback = Fallback("claude", [block("CHANGES_REQUESTED"), block("APPROVED")])
+        run = self.run_cycle(Primary("codex", block("IMPLEMENTED", head_sha=HEAD, tests=tests(HEAD))),
+                             fallback, allowed_test_command=configured.command,
+                             work_item_provider="github", work_item_repository="owner/issues")
+        self.assertTrue(run.stages[2].decision.used_fallback, run.explain())
+        self.assertEqual(run.stages[2].result.executor, "claude")
+        self.assertFalse(run.verification_questions, run.explain())
+        verdict = next(row["payload"] for row in self.rows() if row["role"] == "resolve"
+                       and row["payload"].get("record_kind") == "verdict")
+        self.assertEqual(verdict.get("verification"), "verified", run.explain())
+
     def test_gate_runs_for_every_issue_review_mode_and_difficulty_before_dispatch(self):
         for mode in ("off", "auto"):
             for provider in ("github", "plane", "jira"):

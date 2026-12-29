@@ -530,6 +530,7 @@ class PlanRuntime:
 
     def verification_decision(self: Any, head: str, *, final_approval: bool = False):
         """Ask once per check/HEAD/cause/conditions; acceptance grants no evidence."""
+        self.report.verification_questions = []
         plan = self.state.verification_plan
         pending = [check for check in plan.checks if check.required
                    and plan.current(check.id, head) == "unverified"]
@@ -585,21 +586,25 @@ class PlanRuntime:
         rows = journal_events(self.telemetry.path, self.repo_id, task_id=self.task_id,
                               kinds=("decision_asked", "decision_answered"))
         self.report.pending_verification = []
+        from cycle_history import plan_projection
+        projected = plan_projection(replace(self.execution_plan, verification=plan))
+        stored = projected["plan"]["verification"]
+        conditions = self.verification_conditions()
+        current_keys = set()
+        requests = []
+        ran_outside = False
         for check in pending:
             results = [result for result in plan.results if result.id == check.id and result.head_sha == head]
             cause = results[-1].cause if results else "omitted"
             # Match the privacy-preserving persisted representation on resume.
-            from cycle_history import plan_projection
-            projected = plan_projection(replace(self.execution_plan, verification=plan))
-            stored = projected["plan"]["verification"]
             causes = [item["cause"] for item in stored["results"]
                       if item["id"] == check.id and item["head_sha"] == head]
             cause_key = causes[-1] if causes else "omitted"
             identity = next(item for item in stored["checks"] if item["id"] == check.id)
-            conditions = self.verification_conditions()
             digest = hashlib.sha256(json.dumps({"check": identity, "head": head,
                 "cause": cause_key, "conditions": conditions}, sort_keys=True, default=str).encode()).hexdigest()
             key = "verification:" + digest
+            current_keys.add(key)
             matching = [row for row in rows if row.get("decision_key") == key]
             previous = [row for row in rows if row.get("component") == "verification"
                         and row.get("correlation", {}).get("head_sha") == head
@@ -624,10 +629,8 @@ class PlanRuntime:
                 result = self.run_outside_verification(check, head, cause, key, conditions)
                 if result is not None:
                     return result
-                # The verification plan now contains the executed result. Re-enter
-                # the barrier so pass/fail follows the same rules as every other
-                # verification result.
-                return self.verification_barrier()
+                ran_outside = True
+                continue
             detail = {"check": check.id, "command": check.command, "head_sha": head,
                       "cause": cause, "decision": answer or "unanswered", "decision_key": key}
             self.report.pending_verification.append(detail)
@@ -649,22 +652,29 @@ class PlanRuntime:
             options = ["Accept as not_verified"]
             if outside_available:
                 options.append("Run the frozen check")
-            self.report.verification_questions = [{"id": key,
+            self.report.verification_questions.append({"id": key,
                 "prompt": (f"Required check {check.id} on {head} remains not_verified: {cause}. "
                            + ("Accept it as not_verified or let the runtime run the frozen check?"
                               if outside_available else "Accept it as not_verified?")),
                 "options": options,
-                "recommended": "Accept as not_verified", "blocks": [check.id]}]
-            answers = ("KEY=accept or KEY=outside" if outside_available else "KEY=accept")
-            stale = sorted(given for given in self.verification_answers if given != key)
-            stale_note = (f"the answer for {', '.join(stale)} no longer matches this check's "
-                          "conditions and was not applied; " if stale else "")
-            return self.stop(
-                f"Required check {check.id} remains not_verified on {head} because {cause}; "
-                  f"{stale_note}decision {key} is pending. "
-                  f"Answer with --verification-answer {answers}; unchanged resumes stay stopped.",
-                stop_reason="verification_unverified")
-        return None
+                "recommended": "Accept as not_verified", "blocks": [check.id]})
+            answers = f"--verification-answer {key}=accept"
+            if outside_available:
+                answers += f" or --verification-answer {key}=outside"
+            requests.append(f"Required check {check.id} remains not_verified on {head} "
+                            f"because {cause}. Answer with {answers}")
+        if ran_outside and (not requests or self.plan_conclusion == "failed"):
+            # Recheck the cap once after all submitted outside runs.
+            return self.verification_barrier(final_approval=final_approval)
+        if not requests:
+            return None
+        stale = sorted(self.verification_answers.keys() - current_keys)
+        stale_note = (f"the answer for {', '.join(stale)} no longer matches the pending checks' "
+                      "conditions and was not applied; " if stale else "")
+        return self.stop(
+            f"Pending verification decisions ({len(requests)}); {stale_note}"
+            "repeat --verification-answer for each check; unchanged resumes stay stopped.\n"
+            + "\n".join(requests), stop_reason="verification_unverified")
 
     def run_outside_verification(self: Any, check, head: str, cause: str, key: str, conditions: dict):
         """Run an explicitly accepted frozen check in a detached cycle workspace."""

@@ -189,8 +189,8 @@ class Check:
             raise _invalid_field("check.required", self.required, "true when criteria are linked")
 
 
-#: What a check executes, where and by whom. Changing any of them is another
-#: check: it needs another ID and never inherits this one's evidence.
+#: An agent needs a new ID to change any of these fields. A runtime fallback
+#: can transfer ownership while retaining the original bindings in history.
 IDENTITY_FIELDS = ("command", "executor", "profile", "context", "level")
 _FINGERPRINT = re.compile(r"sha256:[a-f0-9]{64}")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._:-]{1,64}")
@@ -485,6 +485,17 @@ class VerificationPlan:
         plan = replace(self, checks=tuple(checks.values()))
         plan.validate()
         return plan
+
+    def transfer_to_fallback(self, executor: str, profile: str) -> VerificationPlan:
+        """Only the runtime's completed fallback dispatch can transfer ownership."""
+        if executor in {"unknown", "runtime"} or profile in {"unknown", "runtime"}:
+            return self
+        checks = tuple(
+            replace(check, executor=executor, profile=profile)
+            if check.executor not in {"runtime", executor} and check.profile != "runtime"
+            else check
+            for check in self.checks)
+        return replace(self, checks=checks)
 
     def record(self, result: CheckResult) -> VerificationPlan:
         plan = replace(self, results=(*self.results, result))
