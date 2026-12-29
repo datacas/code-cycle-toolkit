@@ -148,9 +148,11 @@ from review_contract import (
     RunStatuses,
     claimed_fix_survivals,
     comment_run_history,
+    failing_reproduction,
     read_stage_evidence,
     receipt_provenance,
     recover_comment_history,
+    review_decisions,
     stage_evidence,
     trusted_logins,
     trusted_receipts,
@@ -2732,6 +2734,24 @@ def _finding_statuses(payload: dict | None, role: str) -> dict[str, str] | None:
     return statuses
 
 
+def _unsupported_reopenings(history: list[RunStatuses], payload: dict) -> list[str]:
+    """Check all outcome lists, including summaries that repeat earlier headers."""
+    decisions = review_decisions(history)
+    unsupported = set()
+    for key in ("finding_outcomes", "unresolved_findings", "resolved_findings"):
+        entries = payload.get(key)
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if not isinstance(item, dict) or item.get("status") != "open":
+                continue
+            identifier = item.get("id")
+            if (isinstance(identifier, str) and decisions.statuses.get(identifier) == "resolved"
+                    and not failing_reproduction(item)):
+                unsupported.add(identifier)
+    return sorted(unsupported)
+
+
 def _run_statuses(role: str, payload: dict | None) -> RunStatuses | None:
     """One completed stage as one run of `claimed_fix_survivals`.
 
@@ -2741,7 +2761,16 @@ def _run_statuses(role: str, payload: dict | None) -> RunStatuses | None:
     """
     statuses = _finding_statuses(payload, role)
     if role in {"review", "rereview"}:
-        return RunStatuses(REVIEW_RUN, statuses or {})
+        non_blocking = set()
+        if statuses and payload:
+            keys = ("findings",) if role == "review" else ("verified_findings", "new_findings")
+            for key in keys:
+                for item in payload.get(key, []):
+                    if item.get("blocks_approval") is False:
+                        non_blocking.add(item["id"])
+                    else:
+                        non_blocking.discard(item["id"])
+        return RunStatuses(REVIEW_RUN, statuses or {}, non_blocking)
     if role == "resolve" and statuses is not None:
         return RunStatuses(RESOLUTION_RUN, statuses)
     return None

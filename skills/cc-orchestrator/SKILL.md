@@ -798,7 +798,12 @@ Count survivals per ID from the results this run recorded. A run resumed with
 `--from` is seeded first: the runtime rebuilds the claim and survival history
 from the published review comments of `code_cycle.review.trusted_authors`
 before the first resumed stage, so a finding that already survived a claimed
-fix stays contested. An unreadable history stops the run before any dispatch,
+fix stays contested while the latest reviewer decision keeps it open.
+A reviewer closure clears the count. Every resolve request names all open
+blockers, including new ones. Contested IDs add reproduction requirements.
+Preserve reviewer-resolved IDs unless the resolver supplies a failing
+reproduction for that ID. Name unaddressed blockers when resolution leaves
+the reviewed head unchanged. An unreadable history stops the run before any dispatch,
 as `BLOCKED` (or `HUMAN_INTERVENTION` when `trusted_authors` is empty), and is
 never treated as empty; a change request with no review-contract comment has an
 empty history. This skill describes that behaviour and does not rebuild the

@@ -264,6 +264,7 @@ class StageLoop:
         moved = False
         ci_failure: ci_gate.GateResult | None = None
         conflicting_round_done = False
+        blocker_detail = ""
         while True:
             if (self.parallel or self.plan_managed) and verdict in self.api.CLEAN_REVIEW_STATUSES:
                 stopped = self.verification_barrier()
@@ -338,13 +339,19 @@ class StageLoop:
             # One resolution round: for the review's blocking findings, for the
             # failed checks of a clean review's head, or for both.
             survivals = self.api.claimed_fix_survivals(self.history)
+            decisions = self.api.review_decisions(self.history)
+            open_ids = {key for key, status in decisions.statuses.items() if status == "open"}
+            blockers = sorted(open_ids - decisions.non_blocking)
+            blocker_detail = (f" Outstanding blocking findings: {', '.join(blockers)}."
+                              if blockers else "")
+            survivals = {key: count for key, count in survivals.items() if key in open_ids}
             self.recorder.repeated_findings = len(survivals)
             repeated = sorted(finding for finding, count in survivals.items()
                               if count >= self.api.SURVIVALS_BEFORE_STOP)
             if repeated:
                 return self.stop(
                     f"{', '.join(repeated)} survived {self.api.SURVIVALS_BEFORE_STOP} claimed "
-                    "fixes; stopping before another resolution",
+                    "fixes; stopping before another resolution" + blocker_detail,
                     reported=reported, stop_reason="repeated_findings")
             if (ci_failure is not None and ci_failure.status == self.api.ci_gate.CI_CONFLICTING
                     and conflicting_round_done):
@@ -354,7 +361,7 @@ class StageLoop:
             if len(self.progress) >= 2 and self.progress[-1] is not None and self.progress[-1] == self.progress[-2]:
                 return self.stop(
                     "the re-review found the same head and the same open findings "
-                    "as the previous review",
+                    "as the previous review" + blocker_detail,
                     reported=reported, stop_reason="no_progress")
             if self.recorder.iteration >= self.max_iterations:
                 break
@@ -365,10 +372,18 @@ class StageLoop:
                 and ci_failure.status == self.api.ci_gate.CI_CONFLICTING else
                 "Resolve the failed checks of the reviewed head."
                 if ci_failure is not None else "Resolve the findings from the review.")
+            if blockers:
+                instruction += (" Address every open blocking finding from the latest review: "
+                                + ", ".join(blockers) + ".")
+            closed = sorted(key for key, status in decisions.statuses.items() if status == "resolved")
+            if closed:
+                instruction += (" Preserve reviewer-resolved findings: " + ", ".join(closed)
+                                + ". Reopen only with a failing reproduction for that ID.")
             contested = sorted(finding for finding, count in survivals.items()
                                if count >= self.api.SURVIVALS_BEFORE_DIRECTIVE)
             if contested:
-                instruction = (f"{instruction} "
+                instruction = (f"{instruction} These additional reproduction requirements "
+                               "do not limit the resolution scope. "
                                f"{self.api.CONTESTED_DIRECTIVE.format(ids=', '.join(contested))}")
             failed_checks = ci_failure
             if self.parallel and failed_checks is None and role is not None:
@@ -386,12 +401,9 @@ class StageLoop:
                 if items:
                     instruction += self.api.CI_FAILURE_OUTPUT.format(items="; ".join(items),
                                                             repo=self.repo_id)
-            open_findings = (self.history[-1].statuses if self.history
-                             and self.history[-1].kind == self.api.REVIEW_RUN else {})
             escalation_ids = tuple(sorted(
                 finding for finding, count in survivals.items()
-                if (self.resolve_effort is None and count >= 1
-                    and open_findings.get(finding) == "open")
+                if self.resolve_effort is None and count >= 1
             )[:16])
             review_head = (reported.payload or {}).get("head_sha")
             resolved, stopped = self.advance(
@@ -487,8 +499,13 @@ class StageLoop:
                     "LOCAL_PREPARED", reported=resolved, stop_reason="local_prepared")
             after_head = (resolved.payload or {}).get("head_sha")
             if review_head is not None and after_head is not None and after_head == review_head:
+                outcomes = self.api._finding_statuses(resolved.payload, "resolve") or {}
+                outstanding = [key for key in blockers if outcomes.get(key) not in
+                               {"resolved", "not_applicable"}]
+                detail = (f" Unaddressed blocking findings: {', '.join(outstanding)}."
+                          if outstanding else "")
                 return self.stop("resolution left the reviewed HEAD unchanged; open findings retain "
-                                 "their blocks without another review", reported=resolved,
+                                 "their blocks without another review" + detail, reported=resolved,
                                  stop_reason="no_progress")
             if ci_failure is not None and ci_failure.status == self.api.ci_gate.CI_CONFLICTING:
                 conflicting_round_done = True
@@ -528,5 +545,5 @@ class StageLoop:
                 reported=reported, stop_reason="iteration_limit")
         if not self.parallel and verdict == "APPROVED":
             return self.stop("", self.api.APPROVED_END, reported=reported, stop_reason="approved")
-        return self.stop(f"still {verdict} after {self.recorder.iteration} round(s)",
+        return self.stop(f"still {verdict} after {self.recorder.iteration} round(s)" + blocker_detail,
                     reported=reported, stop_reason="iteration_limit")

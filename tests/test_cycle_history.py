@@ -127,6 +127,19 @@ class StoreTestCase(unittest.TestCase):
 
 
 class RebuildAndVerifyTests(StoreTestCase):
+    def test_cached_review_closure_survives_stale_triage(self):
+        remote = FakeRemote(SURVIVED_ONCE + [
+            comment(40, "review", 3, "resolved",
+                    extra="#### [REV-002] · low · open · - · blocks:no — Advisory"),
+            comment(50, "triage", 2, "open")])
+        self.sync(remote)
+        runs = self.sync(remote).runs
+        self.assertEqual({}, contract.claimed_fix_survivals(runs))
+        self.assertEqual({"REV-002"}, contract.review_decisions(runs).non_blocking)
+        state = self.store.finding_state(REPO, REQUEST)["REV-001"]
+        self.assertEqual("resolved", state["status"])
+        self.assertEqual(0, state["survivals"])
+
     def test_repeated_rereview_id_retains_the_second_publication_after_sync(self) -> None:
         remote = FakeRemote(CLAIMED)
         self.sync(remote)

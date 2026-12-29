@@ -392,7 +392,7 @@ earlier findings".
 | `cycle_history_runs` | the `CCR-`/`CCT-` run IDs each trusted comment carries, and their kind |
 | `cycle_history_findings` | the `REV-` headers each trusted comment carries: ID, severity, status, disposition, blocking flag |
 | `cycle_history_receipts` | the schema-2 receipts each trusted comment carries: attempt ID, stage, status token, head SHA |
-| `cycle_history_finding_state` | per finding: last status, claims and claimed-fix survivals |
+| `cycle_history_finding_state` | Per finding, the current status, claims and survivals since the last reviewer closure. History version 3 retains reviewer-resolved status through triage and rebuilds older watermarks |
 | `cycle_publications` | the outbox: one row per comment-publishing attempt, `pending`, `published` (with its comment ID and head), `superseded`, and from schema 29 `failed` or `verification_error` |
 | `cycle_publication_rereads` | schema 29: per attempt, the number of bounded re-reads, the last provider error (redacted, at most 200 characters) and the single-retry lineage (`retry_of`, `retried_by`) |
 | `cycle_history_locks` | the per-machine writer lock: owner token, process ID, acquisition time |

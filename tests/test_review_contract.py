@@ -1157,7 +1157,8 @@ class ClaimedFixSurvivalTests(unittest.TestCase):
                      leak.format("not_applicable")),
         ]
 
-        self.assertEqual({"REV-001": 2}, contract.claimed_fix_survivals(history))
+        # The last review accepted the disposition and cleared the contest.
+        self.assertEqual({}, contract.claimed_fix_survivals(history))
         self.assertEqual(
             [("review", "open"), ("resolution", "open"), ("review", "open"),
              ("resolution", "resolved"), ("review", "open"),
@@ -1194,6 +1195,21 @@ class CommentRunHistoryTests(unittest.TestCase):
 
     def history(self, *comments, trusted=("Reviewer",)):
         return contract.comment_run_history(comments, trusted_authors=trusted)
+
+    def test_triage_cannot_reopen_a_reviewed_fix_without_a_failing_reproduction(self):
+        reviewed = self.comment(_review(1) + "\n" + CURRENT_HEADER)
+        triage = _triage(1) + "\n" + LEGACY_HEADER
+        outcome = {"id": "REV-004", "status": "open"}
+        for evidence, expected in ((None, "resolved"),
+                                   ({"command": "test", "exit_code": 1,
+                                     "observed": "assertion failed"}, "open")):
+            with self.subTest(evidence=evidence):
+                receipt = receipt_line(stage="resolve", status="PARTIALLY_RESOLVED",
+                                       finding_outcomes=[dict(outcome, reproduction=evidence)])
+                record = contract.recover_comment_history(
+                    [reviewed, self.comment(triage + "\n" + receipt, identifier="2")],
+                    trusted_authors=["reviewer"])
+                self.assertEqual(expected, record.findings[0].status)
 
     def test_blocked_runtime_and_manual_legacy_duplicate_remain_separate(self) -> None:
         blocked = self.comment("\n".join([
