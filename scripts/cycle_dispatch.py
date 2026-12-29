@@ -1130,6 +1130,10 @@ class StageDispatch:
                     f"{role} recovery rejected: {error}", reported=reported,
                     stop_reason="no_progress" if "exactly one attributable" in str(error)
                     else "stage_not_completed", refusals_are_warnings=True)
+            if role == "resolve":
+                stopped = self.check_reopenings(receipt, reported)
+                if stopped is not None:
+                    return reported, stopped
             self.state.pending_recovery = receipt
             self.report.stage_details[-1].status = "recovered_pending_verification"
             if role in {"review", "rereview"}:
@@ -1314,6 +1318,10 @@ class StageDispatch:
                                   stop_reason=("permission_required" if refusal_is_cause and
                                                role in {"review", "rereview"} else "stage_not_completed"),
                                   refusals_are_warnings=bool(cause) and not refusal_is_cause)
+        if role == "resolve":
+            stopped = self.check_reopenings(reported.payload or {}, reported)
+            if stopped is not None:
+                return reported, stopped
         reconciled = (reported.runtime or {}).get("reconciliation")
         self.record_resume_point(
             role, reported, "completed",
@@ -1341,3 +1349,12 @@ class StageDispatch:
         if role in {"review", "rereview"}:
             self.progress.append(self.api._progress_key(role, reported.payload))
         return reported, None
+
+    def check_reopenings(self: Any, payload: dict, reported: Reported) -> CycleReport | None:
+        unsupported = self.api._unsupported_reopenings(self.history, payload)
+        if unsupported:
+            return self.stop(
+                "resolution reopened reviewer-resolved findings without a failing reproduction: "
+                + ", ".join(unsupported), "BLOCKED", reported=reported,
+                stop_reason="stage_not_completed")
+        return None

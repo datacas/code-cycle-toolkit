@@ -53,6 +53,7 @@ from cycle_journal import redact
 from review_contract import (
     CLAIM_STATUSES,
     RESOLUTION_RUN,
+    REVIEW_RUN,
     ContractError,
     Finding,
     HistoryEntry,
@@ -66,7 +67,7 @@ from review_contract import (
 
 #: Bumped when the meaning of the history rows changes. A watermark written
 #: under another version is not trusted, and the history is rebuilt.
-HISTORY_SCHEMA_VERSION = 2
+HISTORY_SCHEMA_VERSION = 3
 
 #: A lock older than this is stale even when its process cannot be checked.
 LOCK_STALE_AFTER = timedelta(hours=24)
@@ -692,8 +693,17 @@ class CycleHistoryStore:
         """Refresh each finding's last status, claims and survivals."""
         survivals = claimed_fix_survivals(runs)
         state: dict[str, list] = {}
+        reviewer_resolved: set[str] = set()
         for run in runs:
             for finding_id, status in run.statuses.items():
+                if run.kind == REVIEW_RUN:
+                    if status == "resolved":
+                        reviewer_resolved.add(finding_id)
+                    else:
+                        reviewer_resolved.discard(finding_id)
+                elif finding_id in reviewer_resolved:
+                    # The cache keeps reviewer decisions until the next review.
+                    continue
                 current = state.setdefault(finding_id, [status, 0])
                 current[0] = status
                 if run.kind == RESOLUTION_RUN and status in CLAIM_STATUSES:

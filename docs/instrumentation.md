@@ -572,7 +572,7 @@ could have supplied.
 | observed | `changed_files_count`, `has_tests`, `touches_dependencies`, `touches_database`, `touches_auth`, `touches_api`, `touches_migrations`, `touches_ci`, `changed_<language>_files` | the diff against the default branch, `scripts/stage_signals.py` |
 | observed | `prior_findings_total`, `prior_findings_blocking`, `prior_findings_<severity>` | the latest verdict recorded before the stage |
 | observed | `previous_failed_attempts`, `resolution_round`, `verification_available` | the cycle's own state, and `--verification` when given |
-| observed | `repeated_findings` | the finding IDs that survived at least one claimed fix earlier in this cycle (schema 7) |
+| observed | `repeated_findings` | count of open finding IDs that survived at least one claimed fix since their last reviewer closure (schema 7) |
 | observed | `escalated` | the runtime routed an `issue_review` to its escalation profile because the previous pass did not confirm `READY` (schema 11) |
 | estimated | `changed_lines_estimate`, `test_count_estimate` | added plus deleted text lines; added lines that look like a test definition |
 

@@ -547,6 +547,15 @@ an equivalent B into `obsolete` for no reason but list order, and the dispositio
 then measures the sequence rather than the finding. Judging every finding against
 the same commit is what makes the dispositions comparable at all.
 
+Address every open blocking finding from the latest review, including new
+findings. Contested IDs require extra reproduction work. Preserve a reviewer's
+`resolved` decision unless you reproduce the same defect on the current head.
+For a reopening, record the failing command, its positive integer exit code
+and the observed failure in a `reproduction` object with keys `command`,
+`exit_code` and `observed` on that ID's open outcome in the result and receipt.
+Include the object on each list that reports the reopening. A passing check,
+an unrelated failure or a claim without a reproduction leaves the finding closed.
+
 A finding you publish as `resolved` or `not_applicable` is a claim that the
 next rereview judges. When that rereview reopens it, the finding has survived a
 claimed fix, and the orchestrator may name it in your request as contested. For
@@ -917,7 +926,8 @@ strict JSON without a Markdown code fence or chain-of-thought. In
 code change, use the current HEAD as the evidence anchor and record it in the
 comment, not in the block.
 
-The serialised block carries identifiers and status only. It must not repeat
+Apart from the per-ID reproduction for a reopening, the serialised block
+carries identifiers and status only. It must not repeat
 narrative already published in the comment: no `title`, no `description`, no
 `summary`, no `reason`, no quoted evidence. `comment_url` is the pointer to
 that prose and is mandatory whenever a comment was published. The one

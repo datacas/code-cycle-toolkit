@@ -679,13 +679,29 @@ The loop stops early with `HUMAN_INTERVENTION`, before another resolution is dis
 | Stop | When | Recorded as |
 |---|---|---|
 | Iteration limit | the resolve+rereview budget is spent: `max_iterations`, default `3` in `run_cycle.py` and `6` in the orchestrator skills | `iteration_limit` |
-| No progress | a resolution reports the same explicit `head_sha` as the review it addresses; no rereview is dispatched and open findings retain their blocks | `no_progress` |
+| No progress | a resolution reports the same explicit `head_sha` as the review it addresses. Open findings retain their blocks and the stop names each omitted or still-open blocker. No rereview runs | `no_progress` |
 | Required verification unavailable | a required check is unverified, acceptance criteria remain uncovered, or a required security audit was omitted or could not be verified | `verification_unverified` |
 | Repeated findings | one `REV-xxx` ID survived a claimed fix twice | `repeated_findings` |
 | Manual rereview not accepted | a resume's latest receipt is a [manual rereview](#manual-rereview) it cannot close on | `manual_rereview_rejected` |
 | Publication invariant failed | during any publishing stage, a change request was merged or closed, the cycle branch moved non-fast-forward or was deleted, or the default or a protected branch moved ([Publication audit](role-workspace-policy.md#publication-audit)) | `publication_violation` |
 
 Before the loop, an [issue review](#issue-review-before-implementation) can stop a new cycle as `needs_refinement` or `readiness_unconfirmed` without implementing anything.
+
+Each resolve request names every open blocker from the latest reviewer decisions,
+including new findings and earlier findings marked `still_open`. Partial updates
+retain the last reviewer decision per ID. On resume the runtime reads the same
+decisions from trusted review headers. Contested IDs add reproduction work to
+that scope. For example, if REV-001 survives a fix and REV-004 is new, resolve
+addresses both and reproduces REV-001 before editing.
+
+A reviewer closure clears that ID's survival count. A subsequent regression
+starts a new count. A resolver may reopen a reviewer-resolved ID only with a
+failing reproduction of that defect on the current head. Each open outcome for
+that ID in the structured result and the resolve receipt carries a
+`reproduction` object with the executed `command`, positive integer `exit_code`
+and nonempty `observed` failure. The runtime checks the reported evidence and
+blocks unsupported reopenings. Recovery ignores an unsupported triage header.
+The history cache keeps the reviewer's closure until the next review.
 
 **A finding survives a claimed fix** when a resolution publishes its ID as `resolved` or `not_applicable` and the next review reopens it as `open` (`still_open` in a rereview's result). The claim is the status, never the disposition: a finding triaged `valid` and left `open` is no claim; one triaged `incorrect` and published `not_applicable` is one. Each claim is judged by the next review only, and within one run the last header for an ID is its position. These do not count:
 

@@ -846,6 +846,8 @@ def recover_comment_history(
     findings: dict[str, Finding] = {}
     positions: dict[str, int] = {}
     runs: set[str] = set()
+    reviewer_resolved: set[str] = set()
+    owner = None
     legacy_origins: dict[str, tuple[str, str, str]] = {}
     seen_attempts: dict[str, str] = {}
     saw_trusted_comment = False
@@ -961,8 +963,17 @@ def recover_comment_history(
                 f"comment {comment.id or number} published duplicate review run {current}")
         for position, run in enumerate(record.runs):
             if run.id not in runs or (position == 0 and run.id == current):
+                owner = run.kind
                 recovered.runs.append(run)
                 runs.add(run.id)
+        receipts, problems = read_stage_evidence(comment.body)
+        resolution = receipts[-1] if (not problems and receipts
+                                      and receipts[-1]["stage"] == "resolve"
+                                      and receipts[-1]["status"] == "PARTIALLY_RESOLVED") else {}
+        reproduced = {
+            outcome["id"] for outcome in resolution.get("finding_outcomes", [])
+            if outcome["status"] == "open" and failing_reproduction(outcome)
+        }
         in_comment: dict[str, Finding] = {}
         canonical_in_comment: set[str] = set()
         legacy_paths = _legacy_paths(comment.body) if legacy_scope else {}
@@ -1014,6 +1025,16 @@ def recover_comment_history(
             if previous is not None:
                 for disagreement in _finding_identity_disagreements(previous, incoming):
                     recovered.recovery_notes.append(f"{incoming.id}: {disagreement}")
+            if owner == "review":
+                if incoming.status == "resolved":
+                    reviewer_resolved.add(incoming.id)
+                else:
+                    reviewer_resolved.discard(incoming.id)
+            elif (owner == "triage" and incoming.status == "open"
+                  and incoming.id in reviewer_resolved and original_id not in reproduced):
+                recovered.recovery_notes.append(
+                    f"{incoming.id}: ignored reopening without a failing reproduction")
+                continue
             merged = merge_finding(previous, incoming)
             findings[incoming.id] = merged
             if previous is None:
@@ -1251,10 +1272,32 @@ class RunStatuses:
     status the run published per ID. A review run with empty `statuses` is a
     review that ran but whose findings could not be read: it consumes pending
     claims without rejecting any, because no rejection was observed.
+    `non_blocking` records explicit exceptions to blocking in review results.
     """
 
     kind: str
     statuses: dict[str, str] = field(default_factory=dict)
+    non_blocking: set[str] = field(default_factory=set)
+
+
+def review_decisions(runs: Iterable[RunStatuses]) -> RunStatuses:
+    """Keep the last reviewer decision per ID, including across partial updates."""
+    decisions = RunStatuses(REVIEW_RUN)
+    for run in runs:
+        if run.kind == REVIEW_RUN:
+            decisions.statuses.update(run.statuses)
+            decisions.non_blocking.difference_update(run.statuses)
+            decisions.non_blocking.update(run.non_blocking)
+    return decisions
+
+
+def failing_reproduction(item: dict) -> bool:
+    """Require an observed failure for this finding, not a failed suite elsewhere."""
+    evidence = item.get("reproduction")
+    return (isinstance(evidence, dict)
+            and type(evidence.get("exit_code")) is int and evidence["exit_code"] > 0
+            and all(isinstance(evidence.get(key), str) and evidence[key].strip()
+                    for key in ("command", "observed")))
 
 
 def comment_runs(records: Iterable[ReviewRecord]) -> list[RunStatuses]:
@@ -1289,24 +1332,28 @@ def _place_record(
     """Fold one comment into `runs`; False when it cannot be placed."""
     return _place_runs(
         [(run.id, run.kind) for run in record.runs],
-        {finding.id: finding.status for finding in record.findings}, runs, seen)
+        record.findings, runs, seen)
 
 
 def _place_runs(
-    run_kinds: list[tuple[str, str]], statuses: dict[str, str], runs: list[RunStatuses],
+    run_kinds: list[tuple[str, str]], findings: Iterable[Finding], runs: list[RunStatuses],
     seen: set[str], *, stages: Iterable[str] = (),
 ) -> bool:
     """Fold one comment's run lines and statuses into `runs`."""
     new = [kind for run_id, kind in run_kinds if run_id not in seen]
     seen.update(run_id for run_id, _ in run_kinds)
     kinds = set(new)
-    statuses = dict(statuses)
+    latest = {finding.id: finding for finding in findings}
+    statuses = {key: finding.status for key, finding in latest.items()}
+    non_blocking = {key for key, finding in latest.items() if not finding.blocks_approval}
     if kinds == {"triage"}:
         runs.append(RunStatuses(RESOLUTION_RUN, statuses))
     elif kinds == {"review"} or (not kinds and _current_review(run_kinds, stages)):
-        runs.append(RunStatuses(REVIEW_RUN, statuses))
+        runs.append(RunStatuses(REVIEW_RUN, statuses, non_blocking))
     elif not kinds and run_kinds and runs:
         runs[-1].statuses.update(statuses)
+        runs[-1].non_blocking.difference_update(statuses)
+        runs[-1].non_blocking.update(non_blocking)
     else:
         return False
     return True
@@ -1400,8 +1447,7 @@ def fold_history(entries: Iterable[HistoryEntry]) -> list[RunStatuses]:
     for entry in entries:
         if not entry.runs:
             continue
-        statuses = {finding.id: finding.status for finding in entry.findings}
-        if not _place_runs(list(entry.runs), statuses, runs, seen,
+        if not _place_runs(list(entry.runs), entry.findings, runs, seen,
                            stages=(receipt[1] for receipt in entry.receipts)):
             who = (f"trusted author {entry.author!r}" if entry.author
                    else "a trusted author")
@@ -1472,7 +1518,7 @@ def trusted_receipts(
 def claimed_fix_survivals(
     runs: Iterable[RunStatuses] | Iterable[ReviewRecord],
 ) -> dict[str, int]:
-    """Count, per finding ID, how often it survived a claimed fix.
+    """Count survivals per finding since the last reviewer closure.
 
     A finding survives a claimed fix when a resolution run publishes its ID as
     `resolved` or `not_applicable` (the claim) and the next review run after it
@@ -1480,6 +1526,7 @@ def claimed_fix_survivals(
     that one next review only, so each (claim, next review) pair counts at most
     once. A review that does not republish a claimed ID, confirms it, or
     agrees it no longer applies consumes the claim without counting it.
+    A reviewer closure also clears previous survivals of that ID.
 
     Not counted: a finding the resolver left `open` (persisting), a
     `resolved`→`open` sequence with no claim between two reviews (a
@@ -1505,6 +1552,9 @@ def claimed_fix_survivals(
                 else:
                     pending.discard(finding_id)
         elif run.kind == REVIEW_RUN:
+            for finding_id, status in run.statuses.items():
+                if status in CLAIM_STATUSES:
+                    survivals.pop(finding_id, None)
             for finding_id in pending:
                 if run.statuses.get(finding_id) == "open":
                     survivals[finding_id] = survivals.get(finding_id, 0) + 1

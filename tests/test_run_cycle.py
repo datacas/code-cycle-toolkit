@@ -5193,6 +5193,32 @@ class ResumedHistoryTests(RunCycleTestCase):
         self.assertIn("REV-001", prompt)
         self.assertEqual(rc.APPROVED_END, report.status)
 
+    def test_resolved_survivor_and_stale_triage_cannot_hide_a_new_blocker(self):
+        latest = _published("review", 3, "resolved")
+        latest = replace(latest, body=latest.body + "\n"
+                         "#### [REV-004] · high · open · - · blocks:yes — New")
+        comments = SURVIVED_ONCE + [latest, _published("triage", 3, "open")]
+        report = self.resume(comments, resolutions=[claimed("open")])
+        (prompt,) = self.resolve_prompts()
+        self.assertIn("open blocking finding from the latest review: REV-004.", prompt)
+        self.assertNotIn("survived a claimed fix", prompt)
+        self.assertEqual("BLOCKED", report.status)
+        self.assertIn("without a failing reproduction: REV-001", report.stopped_because)
+
+    def test_reopening_requires_a_failing_reproduction_for_the_same_id(self):
+        comments = [_published("review", 1, "resolved")]
+        for code in (0, True, 1):
+            with self.subTest(code=code):
+                outcome = {"id": "REV-001", "status": "open",
+                           "reproduction": {"command": "test", "exit_code": code,
+                                            "observed": "wrong value"}}
+                report = self.resume(comments, resolutions=[
+                    block("PARTIALLY_RESOLVED", finding_outcomes=[outcome])],
+                    reviews=[rereview("CHANGES_REQUESTED", "b" * 40, REV_001="still_open")],
+                    max_iterations=1)
+                self.assertEqual("iteration_limit" if code is not True and code == 1
+                                 else "stage_not_completed", report.stop_reason)
+
     def test_a_resume_after_a_survival_contests_the_first_resolution(self) -> None:
         report = self.resume(
             SURVIVED_ONCE, resolutions=[claimed()],
@@ -5424,6 +5450,26 @@ class RepeatedFindingTests(RunCycleTestCase):
         self.assertEqual(rc.APPROVED_END, report.status)
         self.assertEqual("approved", report.stop_reason)
         self.assertEqual("approved", self.closing()["stop_reason"])
+
+    def test_mixed_rereview_names_all_blockers_and_reports_omitted_ids(self):
+        head = "b" * 40
+        survivor = {"id": "REV-001", "status": "still_open", "blocks_approval": True}
+        new = [{"id": "REV-004", "status": "open", "blocks_approval": True},
+               {"id": "REV-005", "status": "open", "blocks_approval": False}]
+        reviewer = Scripted("claude", reviews=[
+            FIRST_REVIEW, block("CHANGES_REQUESTED", head_sha=head,
+                                verified_findings=[survivor], new_findings=new)])
+        implementer = Scripted("codex", resolutions=[
+            claimed(), block("PARTIALLY_RESOLVED", head_sha=head, finding_outcomes=[
+                {"id": "REV-001", "status": "not_applicable"}])])
+        report = self.run_cycle(implementer, reviewer)
+        first, second = self.resolve_prompts(implementer)
+        self.assertIn("latest review: REV-001.", first)
+        self.assertIn("latest review: REV-001, REV-004.", second)
+        self.assertIn("reopened them: REV-001.", second)
+        self.assertNotIn("REV-005", second)
+        self.assertEqual("no_progress", report.stop_reason)
+        self.assertIn("Unaddressed blocking findings: REV-004.", report.stopped_because)
 
     def test_the_second_survival_stops_before_a_third_resolution(self) -> None:
         implementer = Scripted("codex", resolutions=[claimed(), claimed("not_applicable"),
