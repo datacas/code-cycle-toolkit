@@ -38,7 +38,9 @@ the question and command offer `accept` alone. `outside` runs the exact configur
 command in a detached workspace checked out at the recorded HEAD, with the
 configured check timeout. The runtime records the exit status and output; zero
 records `pass`, while a nonzero exit records `fail` with its output. It does not
-accept an unexecuted claim. Answer on resume with
+accept an unexecuted claim. The stored plan keeps that result with cause
+`outside_execution`, its SHA and exit code, and the final report lists it as
+`outside_verification` (see [Verification](verification.md)). Answer on resume with
 `--verification-answer verification:<digest>=accept` or, when offered,
 `=outside`, using the key printed in the decision. The question and answer live
 in the journal, bound to the check definition, HEAD, cause and relevant

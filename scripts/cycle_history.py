@@ -48,7 +48,7 @@ from typing import Any, Iterable, Protocol, TYPE_CHECKING
 if TYPE_CHECKING:
     from .execution_plan import ExecutionPlan
 
-from verification_plan import persisted_token
+from verification_plan import OUTSIDE_CAUSE, persisted_token
 from cycle_journal import redact
 from review_contract import (
     CLAIM_STATUSES,
@@ -263,7 +263,7 @@ def plan_projection(plan: ExecutionPlan) -> dict[str, Any]:
                     if isinstance(value, (list, tuple)) else [])
         if key == "cause":
             if value in {"defect", "blocked", "omitted", "missing_tool", "inconclusive",
-                         "environment", "stale", "unverified", "time_limit", ""}:
+                         "environment", "stale", "unverified", "time_limit", OUTSIDE_CAUSE, ""}:
                 return value
             lowered = value.lower()
             for token, phrases in {"time_limit": ("timeout", "time limit", "timed out"),
