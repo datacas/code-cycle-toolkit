@@ -1292,6 +1292,13 @@ class NativeExecutionPlanTests(RunCycleTestCase):
                     self.store = tm.Telemetry(self.home / f"{start}-{answer}.sqlite")
                     self.outside_answer_fixture("added.py", "pass", 0, start=start, answer=answer)
 
+    def test_622_answer_dispatches_review_after_head_move(self):
+        self.outside_answer_fixture("added.py", "pass", 0, start="rereview", answer="accept",
+                                    move_head=True)
+
+    def test_622_answer_dispatches_review_for_pending_security(self):
+        self.outside_answer_fixture("added.py", "pass", 0, start="review", pending_security=True)
+
     def test_accepted_unverified_resume_keeps_normal_ci_failure_handling(self):
         self.verification_resume_fixture("unverified", accept=True, ci_failed=True)
 
@@ -1310,7 +1317,8 @@ class NativeExecutionPlanTests(RunCycleTestCase):
     def test_582_failing_outside_run_is_recorded_as_a_fail(self):
         self.outside_answer_fixture("missing.py", "fail", 128)
 
-    def outside_answer_fixture(self, path, result, exit_code, *, start=None, answer="outside"):
+    def outside_answer_fixture(self, path, result, exit_code, *, start=None, answer="outside",
+                               move_head=False, pending_security=False):
         """Answer `outside` with the real outside run and the real barrier."""
         import cycle_history as ch
         import cycle_session
@@ -1334,16 +1342,28 @@ class NativeExecutionPlanTests(RunCycleTestCase):
             "schema": 2, "repo": "owner/api", "change_request_id": "4", "stage": "review",
             "attempt_id": "attempt-review", "head_sha": head, "status": "APPROVED",
             "finding_outcomes": [], **({} if start else receipt)}))
-        checks = SimpleNamespace(pull=lambda *_: rc.ci_gate.PullState("OPEN", head, "main", "task", True, "clean"))
+        current_head = head
+        checks = SimpleNamespace(pull=lambda *_: rc.ci_gate.PullState("OPEN", current_head, "main", "task", True, "clean"))
 
         def resume(**kw):
             entry = start if kw and start else "rereview"
+            plan = self.plan(start=entry)
+            if kw and pending_security:
+                from plan_service import require_security
+                plan = require_security(plan, "required audit")
+            reviewer = Talker("claude", block("APPROVED", head_sha=current_head,
+                reviewed_head_sha=current_head, blocking_findings=[], findings=[],
+                verified_findings=[], new_findings=[], security_audit_ran=True))
             with mock.patch.object(cycle_session.CycleSession, "gate", return_value=("approved", None)) as gate:
-                report = self.run_cycle(Talker("codex"), Talker("claude"), start_from=entry,
-                    change_request_id="4", execution_plan=self.plan(start=entry),
+                report = self.run_cycle(Talker("codex"), reviewer, start_from=entry,
+                    change_request_id="4", execution_plan=plan,
                     allowed_verify_commands=(command,), cwd=str(repo), ci_checks=checks,
                     comment_reader=lambda *_: [comment], **kw)
-                if kw and result == "pass":
+                if kw and (move_head or pending_security):
+                    self.assertEqual([stage.role for stage in report.stages], [entry], report.explain())
+                    self.assertIn('"security_required": true', reviewer.dispatched[0])
+                    gate.assert_not_called()
+                elif kw and result == "pass":
                     self.assertEqual([stage.role for stage in report.stages], [])
                     gate.assert_called_once()
                     self.assertEqual(gate.call_args.args[1], head)
@@ -1365,7 +1385,18 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         self.assertEqual(asked.verification_questions[0]["options"],
                          ["Accept as not_verified", "Run the frozen check"])
         key = asked.verification_questions[0]["id"]
+        if move_head:
+            git(repo, "commit", "--allow-empty", "-m", "new head")
+            current_head = git(repo, "rev-parse", "HEAD").decode().strip()
         answered = resume(verification_answers={key: answer}, user_tool_choices={} if start else None)
+        if move_head:
+            self.assertIn("HEAD changed", answered.stopped_because)
+            self.assertNotEqual(answered.verification_questions[0]["id"], key)
+            return
+        if pending_security:
+            assert_recorded(answered)
+            self.assertIn("no trusted comment carries its receipt", answered.stopped_because)
+            return
         if answer == "accept":
             self.assertEqual(answered.status, "VERIFICATION_INCOMPLETE")
             self.assertEqual(answered.pending_verification[0]["decision_key"], key)

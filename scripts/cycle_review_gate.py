@@ -481,6 +481,9 @@ class ReviewGate:
         if latest_review is not None and latest_review["head_sha"] == pull.head_sha:
             if (latest_review["status"] in self.api.CLEAN_REVIEW_STATUSES
                     and self.security_audit_pending()):
+                if self.verification_answers and self.start_from in {"review", "rereview"}:
+                    # The requested review can supply the missing audit.
+                    return None, None
                 return None, self.stop_verification_incomplete(
                     "the required security audit has not completed",
                     "Run the required security audit", refusals_are_warnings=True)

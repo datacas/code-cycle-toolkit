@@ -257,7 +257,8 @@ class PlanRuntime:
                 self.execution_plan = replace(self.execution_plan,
                     plan_id=recovered.plan_id, revision=recovered.revision,
                     verification=recovered.verification)
-                if same_policy and record["head_sha"] == self.plan_head:
+                same_head = record["head_sha"] == self.plan_head
+                if same_policy and same_head:
                     self.execution_plan = replace(self.execution_plan, stages=tuple(
                         replace(stage, state=recovered.stage(stage.stage_id).state,
                                 conclusion=recovered.stage(stage.stage_id).conclusion)
@@ -266,10 +267,17 @@ class PlanRuntime:
                 self.state.verification_plan = recovered.verification
                 self.plan_conclusion = recovered.metadata.get("verification_conclusion")
                 self.plan_conclusion_reset = recovered.metadata.get("verification_conclusion_reset") is True
+                if not same_head and self.plan_head:
+                    # Preserve the frozen checks, but a verdict on the previous
+                    # head cannot decide verification for this checkout.
+                    self.plan_conclusion = "not_verified"
+                    self.plan_conclusion_reset = True
+                    if self.verification_answers and self.start_from in {"review", "rereview"}:
+                        self.plan_partial = True
                 self.verification_resume = (
                     self.start_from in self.api.RESUMES and record["stop_reason"] == "verification_unverified"
                     and same_policy
-                    and record["head_sha"] == self.plan_head and self.plan_receipt_matches(record)
+                    and same_head and self.plan_receipt_matches(record)
                     and (not recovered.stage("security").selected
                          or recovered.stage("security").state is ExecutionState.COMPLETED))
                 if self.verification_resume:

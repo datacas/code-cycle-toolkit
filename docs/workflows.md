@@ -308,9 +308,10 @@ known. See [Execution profiles](configuration.md#execution-profiles).
 A required unverified check stops the cycle with `verification_unverified`.
 The stop lists all pending verification keys. Repeat `--verification-answer`
 for each decision on the same resume command. Both `--from review` and
-`--from rereview` apply the answers before review dispatch. When the current
-head has a trusted clean review and the verification decisions are settled,
-the cycle proceeds to CI. See [Verification decisions](execution-plan.md#required-verification-that-cannot-complete).
+`--from rereview` reuse a trusted clean review of the current head when all
+required audits are complete. Otherwise the requested review runs first.
+The cycle proceeds to CI once the verification decisions are settled.
+See [Verification decisions](execution-plan.md#required-verification-that-cannot-complete).
 `--from rereview --pr <n>` recovers the plan and, when HEAD and receipt match,
 runs only pending required checks through one isolated `cc-verify` dispatch.
 It reuses an unchanged clean review. It does not repeat publications or loop

@@ -61,12 +61,15 @@ verification retry before another stop for a check a stage runs; a check the
 runtime owns (`runtime/runtime`, such as `configured-test`) is asked again
 instead, because no profile can route it.
 
-With `--from review` or `--from rereview`, the runtime applies answers to the
-recovered checks before dispatching a reviewer. A trusted clean receipt for
-the current HEAD lets the cycle proceed directly to the CI gate, including
-when the receipt predates plan fields. Changed policy, missing verification
-history, outstanding security work and blocking findings still require their
-usual checks. Failed CI
+With `--from review` or `--from rereview`, the runtime first checks whether it
+can reuse a trusted clean review of the current HEAD. It applies answers to
+the recovered checks on reuse, including when the receipt predates plan
+fields. Once the decisions are settled, the cycle proceeds to the CI gate.
+If HEAD moved or the required security audit is pending, the requested review
+runs first. The runtime then evaluates answers against the current checks.
+A key from the previous HEAD cannot settle a new decision. Changed policy,
+missing verification history and blocking findings still require their usual
+checks. Failed CI
 uses normal resolution handling. Once all other applicable work and CI complete,
 an accepted required check that remains unverified produces the terminal,
 non-successful `VERIFICATION_INCOMPLETE`, with
