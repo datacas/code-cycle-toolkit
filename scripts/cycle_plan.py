@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .execution_profiles import ExecutionSettings, PlanSignals, build_plan, invocation_settings, resolve_execution
     from .security_gate import GateRule, evaluate
     from .stage_permissions import StagePolicy as CommandPolicy, _is_verification_command
-    from .verification_plan import (CheckResult, VerificationError, VerificationPlan,
+    from .verification_plan import (OUTSIDE_CAUSE, CheckResult, VerificationError, VerificationPlan,
                                     configured_check, is_manual_command)
 else:
     from plan_service import invalidate_head, persist_plan, receipt_for, require_security
@@ -27,7 +27,7 @@ else:
     from execution_profiles import ExecutionSettings, PlanSignals, build_plan, invocation_settings, resolve_execution
     from security_gate import GateRule, evaluate
     from stage_permissions import StagePolicy as CommandPolicy, _is_verification_command
-    from verification_plan import (CheckResult, VerificationError, VerificationPlan,
+    from verification_plan import (OUTSIDE_CAUSE, CheckResult, VerificationError, VerificationPlan,
                                    configured_check, is_manual_command)
 
 
@@ -698,15 +698,12 @@ class PlanRuntime:
                          "executed": 1, "output": output,
                          "output_sha256": hashlib.sha256(output.encode()).hexdigest()},)
             plan = self.state.verification_plan.record(CheckResult(check.id, head, outcome,
-                evidence=evidence, cause="outside_execution" if outcome == "pass" else "command_failed",
+                evidence=evidence, cause=OUTSIDE_CAUSE,
                 attempts=({"decision_key": key, "cause": cause,
                            "conditions": hashlib.sha256(json.dumps(conditions, sort_keys=True,
                                default=str).encode()).hexdigest()},)))
             self.state.verification_plan = plan
             self.plan_conclusion = plan.cap("verified", head)
-            self.report.pending_verification = [{"check": check.id, "command": check.command,
-                "head_sha": head, "cause": cause, "decision": "outside", "decision_key": key,
-                "result": outcome, "output": output}]
             self.journal.record("decision_answered", component="verification", decision_key=key,
                 status="outside", command=check.command, reason=cause,
                 correlation={"head_sha": head, "check": check.id, "evidence": outcome})

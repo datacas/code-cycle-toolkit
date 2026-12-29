@@ -692,6 +692,10 @@ The final status depends on the decision and on the rest of the cycle:
   The option is omitted when no runnable command or cycle workspace is
   available; the decision then offers `accept` alone. An unanswered choice
   remains `HUMAN_INTERVENTION` with `stop_reason=verification_unverified`.
+  The stored execution plan keeps the run with cause `outside_execution`, its
+  SHA, result and exit code (the output is not stored). The final report lists
+  it as `outside_verification`, also after a later resume, so it reads apart
+  from a check a stage ran. A stage report cannot claim that cause.
 - **deny** records a permission denial, not an acceptance. The denied check
   remains `unverified`; after applicable stages and a passing CI gate, the
   cycle ends `VERIFICATION_INCOMPLETE` with `stop_reason=verification_unverified`

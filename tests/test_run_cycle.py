@@ -1297,6 +1297,66 @@ class NativeExecutionPlanTests(RunCycleTestCase):
     def test_new_profile_obligations_prevent_verification_only_shortcut(self):
         self.verification_resume_fixture("pass", policy_change=True)
 
+    def test_582_passing_outside_run_is_recorded_in_the_stored_plan_and_final_report(self):
+        self.outside_answer_fixture("added.py", "pass", 0)
+
+    def test_582_failing_outside_run_is_recorded_as_a_fail(self):
+        self.outside_answer_fixture("missing.py", "fail", 128)
+
+    def outside_answer_fixture(self, path, result, exit_code):
+        """Answer `outside` with the real outside run and the real barrier."""
+        import cycle_history as ch
+        import cycle_session
+        import verification_plan as vp
+        from types import SimpleNamespace
+        fixture = self.home / "outside-checkout"
+        fixture.mkdir(parents=True)
+        repo = change_repository(fixture)
+        head = git(repo, "rev-parse", "HEAD").decode().strip()
+        command = f"git cat-file -e HEAD:{path}"
+        spec = vp.Check("check-0", command, "codex", "cheap_coder", "project", True, criteria=("AC-1",))
+        verification = vp.VerificationPlan(vp.Criteria("github", "b" * 64, "evaluable", ("works",)), (spec,))
+        verification = verification.record(vp.CheckResult(spec.id, head, "unverified", cause="environment"))
+        old = replace(self.plan(), plan_id="plan-outside", head_sha=head, verification=verification)
+        history = ch.CycleHistoryStore(self.store.path)
+        receipt = history.save_plan(old, cycle_id="cycle-before", change_request_id="4",
+            provenance="stopped", stop_reason="verification_unverified")
+        comment = contract.ProviderComment(author="reviewer", id="1", body=contract.format_stage_evidence({
+            "schema": 2, "repo": "owner/api", "change_request_id": "4", "stage": "review",
+            "attempt_id": "attempt-review", "head_sha": head, "status": "APPROVED",
+            "finding_outcomes": [], **receipt}))
+        checks = SimpleNamespace(pull=lambda *_: rc.ci_gate.PullState("OPEN", head, "main", "task", True, "clean"))
+
+        def resume(**kw):
+            with mock.patch.object(cycle_session.CycleSession, "gate", return_value=("approved", None)):
+                return self.run_cycle(Talker("codex"), Talker("claude"), start_from="rereview",
+                    change_request_id="4", execution_plan=self.plan(start="rereview"),
+                    allowed_verify_commands=(command,), cwd=str(repo), ci_checks=checks,
+                    comment_reader=lambda *_: [comment], **kw)
+
+        def assert_recorded(report):
+            self.assertEqual(report.outside_verification, [{"check": spec.id, "command": command,
+                "head_sha": head, "result": result, "exit_code": exit_code}])
+            self.assertIn(f"outside_verification: {spec.id} ({command}) HEAD={head} "
+                          f"result={result} exit_code={exit_code}", report.explain())
+            stored = history.latest_plan("owner/api", "API-7", "4")["payload"]["plan"]["verification"]
+            recorded = stored["results"][-1]
+            self.assertEqual((recorded["id"], recorded["head_sha"], recorded["result"], recorded["cause"],
+                              recorded["evidence"][0]["exit_code"]),
+                             (spec.id, head, result, "outside_execution", exit_code))
+
+        asked = resume()
+        self.assertEqual(asked.outside_verification, [])
+        self.assertEqual(asked.verification_questions[0]["options"],
+                         ["Accept as not_verified", "Run the frozen check"])
+        answered = resume(verification_answers={asked.verification_questions[0]["id"]: "outside"})
+        assert_recorded(answered)
+        self.assertEqual(answered.pending_verification, [])
+        self.assertEqual(answered.status,
+                         rc.APPROVED_END if result == "pass" else "HUMAN_INTERVENTION")
+        # A later resume re-enters the barrier on the restored plan.
+        assert_recorded(resume())
+
     def verification_resume_fixture(self, result, tamper=False, policy_change=False,
                                     objective="merge_ready", accept=False, ci_failed=False, groups=False,
                                     prior_review_stage="review"):

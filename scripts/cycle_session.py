@@ -476,6 +476,9 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
         extra_causes = self.declined_summary()
         if status != self.api.APPROVED_END and (local_cap or stop_reason == "verification_unverified"):
             self.report.gates = self.capped_gates()
+        verification = self.state.verification_plan
+        # Read from the plan on every close, so a resume keeps the record (#582).
+        self.report.outside_verification = verification.outside_record() if verification else []
         self.save_plan("stopped", stop_reason=stop_reason)
         self.control.move("stop")
         refusals = self.journal.refusals(stage_seq=self.recorder.stage_seq)
