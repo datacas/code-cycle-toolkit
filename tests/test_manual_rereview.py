@@ -13,12 +13,14 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import ci_gate as gate  # noqa: E402
+import cycle_plan  # noqa: E402
 import cycle_status  # noqa: E402
 import manual_rereview as mr  # noqa: E402
 import review_contract as contract  # noqa: E402
@@ -228,6 +230,31 @@ class ManualClosureTests(ParallelTestCase):
                               report.explain())
                 self.assertEqual("manual", self.closing()["review_provenance"])
                 self.assertEqual("manual", self.status_file()["review_provenance"])
+
+    def test_a_verification_cap_after_the_gate_reports_the_ci_it_read(self) -> None:
+        """The cap on the final approval reuses the gate's read under either policy."""
+        def barrier(session, *_args, final_approval=False, **_kw):
+            if not final_approval:
+                return None
+            return session.stop("required local verification check is pending",
+                                stop_reason="verification_unverified")
+
+        for policy in ("parallel", "strict"):
+            with self.subTest(policy=policy):
+                self.setUp()
+                self.stages()
+                self.record()
+                self.github.set_checks(HEAD, PASSED)
+
+                with mock.patch.object(cycle_plan.PlanRuntime, "verification_barrier",
+                                       autospec=True, side_effect=barrier):
+                    report = self.resume(ci_policy=policy)
+
+                self.assertEqual("verification_unverified", report.stop_reason)
+                self.assertEqual(gate.CI_PASSED, report.gates["ci"]["status"])
+                self.assertEqual(HEAD, report.gates["reviewed_head_sha"])
+                self.assertEqual(1, len([e for e in self.github.log if e[0] == "ci_read"]))
+                self.assertEqual(report.gates, report.decisions_record()["gates"])
 
     def test_a_receipt_it_cannot_accept_stops_with_the_missing_step(self) -> None:
         cases = {

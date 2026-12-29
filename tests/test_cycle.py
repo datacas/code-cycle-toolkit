@@ -9,11 +9,13 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import cycle as cy  # noqa: E402
 import executors as ex  # noqa: E402
 import router  # noqa: E402
 import telemetry as tm  # noqa: E402
+from test_support import isolate_current_directory  # noqa: E402
 
 
 class ScriptedAdapter(ex.Adapter):
@@ -65,6 +67,7 @@ class CycleTestCase(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.store = tm.Telemetry(Path(temporary.name) / "t.sqlite")
+        isolate_current_directory(self, Path(temporary.name))
 
     def recorder(self, adapters, availability=None, **kw):
         registry = ex.Registry(adapters)

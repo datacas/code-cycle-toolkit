@@ -698,6 +698,11 @@ The final status depends on the decision and on the rest of the cycle:
   and names the denied check and HEAD. A denial that prevents a required
   operation from completing can still leave the cycle `BLOCKED`.
 
+The local verification cap and the CI gate are independent facts about one SHA.
+A cycle that local verification stops still reports the CI state of the reviewed
+head, without waiting for it and without letting it replace the local check; see
+[Review cycle](review-cycle.md#the-awaiting-state).
+
 ## Where verification runs
 
 Stages that only verify or start services write their artefacts to a **disposable workspace**, never to the source tree. Reviews are read-only. See [Role workspace policy](role-workspace-policy.md).

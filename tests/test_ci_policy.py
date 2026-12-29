@@ -29,10 +29,12 @@ import cycle_journal as cj  # noqa: E402
 import cycle_plan  # noqa: E402
 import cycle_review_gate  # noqa: E402
 import cycle_session  # noqa: E402
+import cycle_status  # noqa: E402
 import grants  # noqa: E402
 import review_contract as contract  # noqa: E402
 import run_cycle as rc  # noqa: E402
 import telemetry as tm  # noqa: E402
+import verification_plan as vp  # noqa: E402
 from test_run_cycle import RunCycleTestCase, Talker, block  # noqa: E402
 from test_executors import git, git_repo  # noqa: E402
 
@@ -1139,19 +1141,160 @@ class ResumeTests(ParallelTestCase):
         self.assertIn("duplicate review dispatch", report.stopped_because)
         self.assertEqual([], self.dispatched("review"))
 
-    def test_clean_review_with_pending_local_verification_stops_before_ci(self) -> None:
+    def capped(self, *, stop_reason: str = "verification_unverified", resume=True,
+               before=lambda: None, **kw):
+        """A cycle whose local verification stops it before the CI gate."""
+        def barrier(session, *_args, **_kw):
+            before()
+            return session.stop("required local verification check is pending",
+                                stop_reason=stop_reason,
+                                local_cap=stop_reason != "verification_unverified")
+
+        with mock.patch.object(cycle_plan.PlanRuntime, "verification_barrier",
+                               autospec=True, side_effect=barrier):
+            return self.resume(**kw) if resume else self.parallel(**kw)
+
+    def reads(self) -> list[tuple]:
+        return [event for event in self.github.log if event[0] == "ci_read"]
+
+    def test_a_verification_cap_reads_the_reviewed_sha_once_and_stays_capped(self) -> None:
+        for name, checks, status in (("passed", PASSED, gate.CI_PASSED),
+                                     ("pending", PENDING, gate.CI_PENDING),
+                                     ("failed", FAILED, gate.CI_FAILED)):
+            with self.subTest(case=name):
+                self.setUp()
+                self.stages()
+                self.clean_history()
+                self.github.set_checks(HEAD, checks)
+
+                report = self.capped()
+
+                self.assertEqual("verification_unverified", report.stop_reason)
+                self.assertFalse(report.approved)
+                self.assertEqual(1, len(self.reads()))
+                self.assertEqual([], self.clock.slept)
+                self.assertEqual(status, report.gates["ci"]["status"])
+                self.assertEqual(HEAD, report.gates["reviewed_head_sha"])
+                self.assertEqual("not_verified", report.gates["local_verification"])
+                self.assertEqual("not_ready", report.gates["readiness"])
+                self.assertIn(f"gates:   ci={status} on {HEAD[:12]} · "
+                              "local_verification=not_verified", report.explain())
+                self.assertNotIn("final_ci_status", self.closing())
+
+    def test_local_results_keep_their_own_outcome_beside_ci(self) -> None:
+        """The real barrier: a local pass approves, anything else stays capped."""
+        command = "python3 -m unittest discover -s tests"
+        for result, status, reason in (("pass", rc.APPROVED_END, "approved"),
+                                       ("fail", "HUMAN_INTERVENTION", "stage_not_completed"),
+                                       ("unverified", "HUMAN_INTERVENTION",
+                                        "verification_unverified")):
+            with self.subTest(local=result):
+                self.setUp()
+                spec = replace(vp.configured_check(command, "codex", "cheap_coder"),
+                               criteria=("AC-1",))
+                tests = {"version": 2,
+                         "conclusion": {"pass": "verified", "fail": "failed",
+                                        "unverified": "not_verified"}[result],
+                         "checks": [{**spec.to_dict(), "head_sha": HEAD, "result": result,
+                                     "cause": "" if result == "pass" else "defect",
+                                     "evidence": ([{"command": command, "exit_code": 0,
+                                                    "executed": 3}] if result == "pass" else [])}]}
+                self.stages(implement=[("IMPLEMENTED", {"tests": tests,
+                                                        "change_request_id": "4"})])
+                self.github.set_checks(HEAD, PASSED)
+
+                report = self.parallel(allowed_test_command=command,
+                                       work_item_provider="github",
+                                       work_item_repository="owner/api")
+
+                self.assertEqual((status, reason), (report.status, report.stop_reason),
+                                 report.explain())
+                self.assertEqual(1, len(self.reads()), report.explain())
+                if result == "pass":
+                    self.assertIsNone(report.gates)
+                else:
+                    # A failed check leaves nothing pending; the record still has both.
+                    self.assertEqual(report.gates, report.decisions_record()["gates"])
+                    self.assertEqual(gate.CI_PASSED, report.gates["ci"]["status"])
+                    self.assertEqual(["configured-test"], report.gates["unresolved_checks"])
+                    self.assertEqual("failed" if result == "fail" else "not_verified",
+                                     report.gates["local_verification"])
+
+    def test_an_in_cycle_clean_review_exposes_ci_under_the_verification_cap(self) -> None:
+        self.stages()
+        self.github.set_checks(HEAD, PASSED)
+
+        report = self.capped(resume=False)
+
+        self.assertEqual(["implement", "review"], [event[1] for event in self.dispatched()])
+        self.assertEqual(gate.CI_PASSED, report.gates["ci"]["status"])
+        self.assertEqual(1, len(self.reads()))
+        (status,) = (self.store.path.parent / "status").glob("*.json")
+        snapshot = json.loads(status.read_text())
+        self.assertEqual(report.gates, snapshot["gates"])
+        line = cycle_status.format_progress_line(snapshot)
+        self.assertIn("CI CI_PASSED on " + HEAD[:12], line)
+        self.assertIn("local verification not_verified", line)
+        self.assertIn("not_ready", line)
+
+    def test_a_failed_local_check_stays_the_cause_beside_the_ci_state(self) -> None:
         self.stages()
         self.clean_history()
-        self.github.set_checks(HEAD, PASSED)
-        with mock.patch.object(
-                cycle_plan.PlanRuntime, "verification_barrier", autospec=True,
-                side_effect=lambda session: session.stop(
-                    "required local verification check is pending",
-                    stop_reason="verification_unverified")):
-            report = self.resume()
+        self.github.set_checks(HEAD, FAILED)
 
-        self.assertEqual("verification_unverified", report.stop_reason)
-        self.assertEqual([], [event for event in self.github.log if event[0] == "ci_read"])
+        report = self.capped(stop_reason="stage_not_completed")
+
+        self.assertEqual("stage_not_completed", report.stop_reason)
+        self.assertEqual("required local verification check is pending",
+                         report.stopped_because)
+        self.assertEqual(gate.CI_FAILED, report.gates["ci"]["status"])
+
+    def test_a_head_that_moved_under_the_cap_is_explicit(self) -> None:
+        self.stages()
+        self.clean_history()
+        self.github.set_checks(FIX, PASSED)
+
+        report = self.capped(before=lambda: setattr(self.github, "head", FIX))
+
+        self.assertEqual(gate.CI_HEAD_MOVED, report.gates["ci"]["status"])
+        self.assertEqual(HEAD, report.gates["reviewed_head_sha"])
+        self.assertIn(f"(head is now {FIX[:12]})", report.explain())
+        self.assertEqual([], self.reads())
+
+    def test_unavailable_ci_under_the_cap_is_explicit(self) -> None:
+        self.stages()
+        self.clean_history()
+
+        def broken(repo, sha):
+            raise gate.CheckReadError("gh api exited 1")
+
+        self.github.checks = broken
+
+        report = self.capped()
+
+        self.assertEqual(gate.CI_UNREADABLE, report.gates["ci"]["status"])
+        self.assertIn("gh api exited 1", report.gates["ci"]["reason"])
+        self.assertFalse(report.approved)
+
+    def test_a_cap_without_a_clean_review_or_runtime_gate_says_why_ci_was_not_read(self) -> None:
+        cases = {
+            "no clean review": (
+                "CHANGES_REQUESTED", [(AWAITING, {"publish": False})], {},
+                "not a clean review"),
+            "strict": (AWAITING, [("APPROVED", {})], {"ci_policy": "strict"},
+                       "strict CI policy"),
+        }
+        for name, (recorded, rereview, options, reason) in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.stages(rereview=rereview)
+                self.clean_history(status=recorded)
+
+                report = self.capped(**options)
+
+                self.assertEqual("not_read", report.gates["ci"]["status"])
+                self.assertIn(reason, report.gates["ci"]["reason"])
+                self.assertEqual([], self.reads())
 
     def test_a_timeout_can_be_resumed_again(self) -> None:
         self.stages()

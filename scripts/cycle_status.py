@@ -316,6 +316,22 @@ def _ci_fields(ci: object) -> list[str]:
     return [label + (f" ({', '.join(counts)})" if counts else "")]
 
 
+def _gate_fields(gates: object) -> list[str]:
+    """What local verification left of a stop, apart from the CI read (#399)."""
+    if not isinstance(gates, dict):
+        return []
+    checks = ", ".join(_clean_activity(str(check))
+                       for check in gates.get("unresolved_checks") or [])
+    ci = gates.get("ci")
+    parts = []
+    if isinstance(ci, dict) and ci.get("status") == "not_read":
+        parts.append(f"CI not read: {_clean_activity(str(ci.get('reason') or ''))}")
+    local = _clean_activity(str(gates.get("local_verification") or "unknown"))
+    parts.append(f"local verification {local}" + (f" ({checks})" if checks else ""))
+    parts.append(_clean_activity(str(gates.get("readiness") or "unknown")))
+    return parts
+
+
 def _ci_line(ci: dict) -> str:
     timestamp = datetime.now().astimezone().strftime("%H:%M")
     state = "waiting" if ci.get("state") == "waiting" else "done"
@@ -377,6 +393,7 @@ def format_progress_line(status: dict) -> str:
         parts.append(total_label)
         parts.extend(_workspace_fields(workspace))
         parts.extend(_ci_fields(status.get("ci")))
+        parts.extend(_gate_fields(status.get("gates")))
         stop_reason = status.get("stop_reason")
         reason = status.get("reason")
         if stop_reason and state in {"blocked", "failed"}:
@@ -875,8 +892,10 @@ class CycleStatusWriter:
 
     def finish(self, status: str, *, stop_reason: str | None = None,
                reason: str | None = None, readiness=None,
-               review_provenance: str | None = None) -> None:
+               review_provenance: str | None = None, gates: dict | None = None) -> None:
         with self._lock:
+            if gates:
+                self._status["gates"] = gates
             self._status["finished"] = True
             self._status["status"] = status
             self._status["finished_at"] = _now()

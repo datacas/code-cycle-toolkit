@@ -495,7 +495,8 @@ class PlanRuntime:
             return None
         required = [check for check in plan.checks if check.required]
         if self.plan_conclusion == "failed" or any(plan.current(check.id, current_head) == "fail" for check in required):
-            return self.stop("a required verification check failed", stop_reason="stage_not_completed")
+            return self.stop("a required verification check failed", stop_reason="stage_not_completed",
+                             local_cap=True)
         conclusion = self.plan_conclusion or "verified"
         # A head move writes not_verified as a reset marker. Once every required
         # check and criterion is verified on the current head, recompute that

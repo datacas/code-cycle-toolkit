@@ -1050,6 +1050,9 @@ class CycleReport:
     execution_plan: dict[str, Any] | None = None
     pending_verification: list[dict[str, Any]] = field(default_factory=list)
     verification_questions: list[dict[str, Any]] = field(default_factory=list)
+    #: The CI state and local verification of a stop local verification caused
+    #: (#399): two separate facts, and the readiness they leave.
+    gates: dict[str, Any] | None = None
 
     @property
     def approved(self) -> bool:
@@ -1104,6 +1107,8 @@ class CycleReport:
             lines.extend(text for position, text in self.notes if position == index + 1)
         if self.stopped_because:
             lines.append(f"  stopped: {self.stopped_because}")
+        if self.gates is not None:
+            lines.append(_gates_line(self.gates))
         for item in self.pending_verification:
             lines.append(f"  not_verified: {item['check']} ({item['command']}) HEAD={item['head_sha']} cause={item['cause']} decision={item['decision']}")
         if self.review_provenance is not None:
@@ -1119,17 +1124,26 @@ class CycleReport:
         return "\n".join(lines)
 
     def decisions_record(self) -> dict | None:
-        """What a stopped issue review needs decided, in full, or None.
+        """What a stopped cycle needs decided, in full, or None.
 
         The report shows only the first question. This is the rest: every
         question in asking order and the findings and uncertainties behind
         them, for whoever asks the next question or shows the details on
-        request. It holds the stage's untrusted prose, never instructions.
+        request. A stop local verification capped also records its `gates`,
+        whether or not a check is pending. It holds the stage's untrusted prose,
+        never instructions.
         """
-        if self.pending_verification:
-            return {"repo": self.repo_id, "task": self.task_id, "status": self.status,
-                    "questions": self.verification_questions, "pending_verification": self.pending_verification,
-                    "journal": self.journal_explanation}
+        if self.gates is not None or self.pending_verification:
+            record = {"repo": self.repo_id, "task": self.task_id, "status": self.status,
+                      "stop_reason": self.stop_reason,
+                      "questions": [*self.verification_questions,
+                                    *(request.question for request in self.permission_requests)],
+                      "pending_verification": self.pending_verification,
+                      "gates": self.gates, "journal": self.journal_explanation}
+            if self.permission_requests:
+                record["decisions"] = len(self.permission_requests)
+                record["permissions"] = [request.record() for request in self.permission_requests]
+            return record
         if self.journal_explanation is not None and not self.permission_requests and self.readiness is None:
             return self.journal_explanation
         if self.permission_requests:
@@ -3184,6 +3198,21 @@ def _ci_detail(result: ci_gate.GateResult) -> str:
     if result.reason:
         parts.append(readable(result.reason, 200))
     return "; ".join(parts) or "no checks"
+
+
+def _gates_line(gates: dict[str, Any]) -> str:
+    """The CI state, local verification and readiness of a stop, side by side."""
+    ci = gates["ci"]
+    state = f"ci={ci['status']}"
+    if ci["status"] == "not_read":
+        state += f" ({readable(ci.get('reason') or '', 250)})"
+    else:
+        state += f" on {ci['head_sha'][:12]}"
+        if ci.get("pr_head_sha") and ci["pr_head_sha"] != ci["head_sha"]:
+            state += f" (head is now {readable(ci['pr_head_sha'][:12])})"
+    checks = ", ".join(readable(check, 80) for check in gates["unresolved_checks"]) or "none"
+    return (f"  gates:   {state} · local_verification={gates['local_verification']} "
+            f"· unresolved_checks={checks} · readiness={gates['readiness']}")
 
 
 def _ci_line(result: ci_gate.GateResult, *, once: bool) -> str:
