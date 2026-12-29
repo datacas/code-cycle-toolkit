@@ -394,12 +394,6 @@ class ReviewGate:
         if pull.state != "OPEN":
             return None, self.stop(
                 f"change request {number} is {pull.state.lower()}, not open", "BLOCKED")
-        if (self.verification_answers and self.start_from in {"review", "rereview"}
-                and self.plan_head and pull.head_sha != self.plan_head):
-            return None, self.stop(
-                f"the checkout is at {self.plan_head[:12]} but the change request is at "
-                f"{pull.head_sha[:12]}; synchronize the checkout before resuming",
-                "BLOCKED", stop_reason="head_moved")
         self.recorder.review_reused = False
         gated_attempts = ReviewGate.gated_review_attempt(self, pull.head_sha, number)
         rejected = []
@@ -485,6 +479,12 @@ class ReviewGate:
                                                     self.ci_policy)]
         latest_review = completed_reviews[-1] if completed_reviews else None
         if latest_review is not None and latest_review["head_sha"] == pull.head_sha:
+            if (self.verification_answers and self.start_from in {"review", "rereview"}
+                    and self.plan_head and pull.head_sha != self.plan_head):
+                return None, self.stop(
+                    f"the checkout is at {self.plan_head[:12]} but the change request is at "
+                    f"{pull.head_sha[:12]}; synchronize the checkout before resuming",
+                    "BLOCKED", stop_reason="head_moved")
             if (latest_review["status"] in self.api.CLEAN_REVIEW_STATUSES
                     and self.security_audit_pending()):
                 if self.verification_answers and self.start_from in {"review", "rereview"}:
