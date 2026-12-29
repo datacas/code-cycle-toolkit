@@ -46,13 +46,14 @@ accept an unexecuted claim. The stored plan keeps that result with cause
 `=outside`, using the key printed in the decision. Repeat `--verification-answer`
 for each check in the same resume command. A partial reply leaves only the
 unanswered decisions pending. Each question and answer lives
-in the journal, bound to the check definition, HEAD, cause and relevant
-conditions (time limit, the configured command policy and the granted permission
-scopes). Commands restored from earlier runs and the time a permission was
-granted are history, not conditions, so the same check on the same HEAD keeps
-one key across resumes. An answer whose key no longer matches is reported in
-the stop message beside the current key, never silently dropped. No plan field
-is added.
+in the journal, bound to the frozen check, HEAD, effective cause, stage and
+check timeouts, configured commands, tool choices and granted permission scopes.
+An omitted result and a result with cause `omitted` share a key. Review and
+rereview attempts, restored command bindings, consent timestamps, ordering of
+equivalent choices and empty permission lists leave the key unchanged.
+The journal stores fingerprints of the individual conditions. When a submitted
+key becomes stale, the stop names the changed conditions it can identify and
+prints the current key. Older journal entries may lack those fingerprints.
 An unanswered decision keeps unchanged resumes stopped before dispatch; an
 accepted decision is reused without repeating the question or the check. A
 changed HEAD or check invalidates the answer. Changed conditions allow one
@@ -60,8 +61,15 @@ verification retry before another stop for a check a stage runs; a check the
 runtime owns (`runtime/runtime`, such as `configured-test`) is asked again
 instead, because no profile can route it.
 
-After acceptance, independent stages continue and a valid review on the same
-HEAD is reused. The current HEAD still reaches the normal CI gate. Failed CI
+With `--from review` or `--from rereview`, the runtime first checks whether it
+can reuse a trusted clean review of the current HEAD. It applies answers to
+the recovered checks on reuse, including when the receipt predates plan
+fields. Once the decisions are settled, the cycle proceeds to the CI gate.
+If HEAD moved or the required security audit is pending, the requested review
+runs first. The runtime then evaluates answers against the current checks.
+A key from the previous HEAD cannot settle a new decision. Changed policy,
+missing verification history and blocking findings still require their usual
+checks. Failed CI
 uses normal resolution handling. Once all other applicable work and CI complete,
 an accepted required check that remains unverified produces the terminal,
 non-successful `VERIFICATION_INCOMPLETE`, with

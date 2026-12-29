@@ -1285,6 +1285,24 @@ class NativeExecutionPlanTests(RunCycleTestCase):
     def test_accept_after_rereview_stop_finishes_rereview_resume_incomplete(self):
         self.verification_resume_fixture("unverified", accept=True, prior_review_stage="rereview")
 
+    def test_622_answer_reuses_clean_review_without_plan_fields(self):
+        for start in ("review", "rereview"):
+            for answer in ("accept", "outside"):
+                with self.subTest(start=start, answer=answer):
+                    self.store = tm.Telemetry(self.home / f"{start}-{answer}.sqlite")
+                    self.outside_answer_fixture("added.py", "pass", 0, start=start, answer=answer)
+
+    def test_622_answer_dispatches_review_after_head_move(self):
+        self.outside_answer_fixture("added.py", "pass", 0, start="rereview", answer="accept",
+                                    move_head=True)
+
+    def test_622_answer_dispatches_review_for_pending_security(self):
+        for bound in (False, True):
+            with self.subTest(bound=bound):
+                self.store = tm.Telemetry(self.home / f"security-{bound}.sqlite")
+                self.outside_answer_fixture("added.py", "pass", 0, start="review",
+                                            pending_security=True, bound=bound)
+
     def test_accepted_unverified_resume_keeps_normal_ci_failure_handling(self):
         self.verification_resume_fixture("unverified", accept=True, ci_failed=True)
 
@@ -1303,20 +1321,23 @@ class NativeExecutionPlanTests(RunCycleTestCase):
     def test_582_failing_outside_run_is_recorded_as_a_fail(self):
         self.outside_answer_fixture("missing.py", "fail", 128)
 
-    def outside_answer_fixture(self, path, result, exit_code):
+    def outside_answer_fixture(self, path, result, exit_code, *, start=None, answer="outside",
+                               move_head=False, pending_security=False, bound=False):
         """Answer `outside` with the real outside run and the real barrier."""
         import cycle_history as ch
         import cycle_session
         import verification_plan as vp
         from types import SimpleNamespace
-        fixture = self.home / "outside-checkout"
+        fixture = self.home / f"outside-checkout-{start}-{answer}-{bound}"
         fixture.mkdir(parents=True)
         repo = change_repository(fixture)
         head = git(repo, "rev-parse", "HEAD").decode().strip()
         command = f"git cat-file -e HEAD:{path}"
         spec = vp.Check("check-0", command, "codex", "cheap_coder", "project", True, criteria=("AC-1",))
+        if start:
+            spec = replace(vp.configured_check(command, "runtime", "runtime"), criteria=("AC-1",))
         verification = vp.VerificationPlan(vp.Criteria("github", "b" * 64, "evaluable", ("works",)), (spec,))
-        verification = verification.record(vp.CheckResult(spec.id, head, "unverified", cause="environment"))
+        verification = verification.record(vp.CheckResult(spec.id, head, "unverified", cause="omitted" if start else "environment"))
         old = replace(self.plan(), plan_id="plan-outside", head_sha=head, verification=verification)
         history = ch.CycleHistoryStore(self.store.path)
         receipt = history.save_plan(old, cycle_id="cycle-before", change_request_id="4",
@@ -1324,15 +1345,33 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         comment = contract.ProviderComment(author="reviewer", id="1", body=contract.format_stage_evidence({
             "schema": 2, "repo": "owner/api", "change_request_id": "4", "stage": "review",
             "attempt_id": "attempt-review", "head_sha": head, "status": "APPROVED",
-            "finding_outcomes": [], **receipt}))
-        checks = SimpleNamespace(pull=lambda *_: rc.ci_gate.PullState("OPEN", head, "main", "task", True, "clean"))
+            "finding_outcomes": [], **(receipt if bound or not start else {})}))
+        current_head = head
+        checks = SimpleNamespace(pull=lambda *_: rc.ci_gate.PullState("OPEN", current_head, "main", "task", True, "clean"))
 
         def resume(**kw):
-            with mock.patch.object(cycle_session.CycleSession, "gate", return_value=("approved", None)):
-                return self.run_cycle(Talker("codex"), Talker("claude"), start_from="rereview",
-                    change_request_id="4", execution_plan=self.plan(start="rereview"),
+            entry = start if kw and start else "rereview"
+            plan = self.plan(start=entry)
+            if kw and pending_security:
+                from plan_service import require_security
+                plan = require_security(plan, "required audit")
+            reviewer = Talker("claude", block("APPROVED", head_sha=current_head,
+                reviewed_head_sha=current_head, blocking_findings=[], findings=[],
+                verified_findings=[], new_findings=[], security_audit_ran=True))
+            with mock.patch.object(cycle_session.CycleSession, "gate", return_value=("approved", None)) as gate:
+                report = self.run_cycle(Talker("codex"), reviewer, start_from=entry,
+                    change_request_id="4", execution_plan=plan,
                     allowed_verify_commands=(command,), cwd=str(repo), ci_checks=checks,
                     comment_reader=lambda *_: [comment], **kw)
+                if kw and (move_head or pending_security):
+                    self.assertEqual([stage.role for stage in report.stages], [entry], report.explain())
+                    self.assertIn('"security_required": true', reviewer.dispatched[0])
+                    gate.assert_not_called()
+                elif kw and result == "pass":
+                    self.assertEqual([stage.role for stage in report.stages], [])
+                    gate.assert_called_once()
+                    self.assertEqual(gate.call_args.args[1], head)
+                return report
 
         def assert_recorded(report):
             self.assertEqual(report.outside_verification, [{"check": spec.id, "command": command,
@@ -1349,7 +1388,24 @@ class NativeExecutionPlanTests(RunCycleTestCase):
         self.assertEqual(asked.outside_verification, [])
         self.assertEqual(asked.verification_questions[0]["options"],
                          ["Accept as not_verified", "Run the frozen check"])
-        answered = resume(verification_answers={asked.verification_questions[0]["id"]: "outside"})
+        key = asked.verification_questions[0]["id"]
+        if move_head:
+            git(repo, "commit", "--allow-empty", "-m", "new head")
+            current_head = git(repo, "rev-parse", "HEAD").decode().strip()
+        answered = resume(verification_answers={key: answer}, user_tool_choices={} if start else None)
+        if move_head:
+            self.assertIn("HEAD changed", answered.stopped_because)
+            self.assertNotEqual(answered.verification_questions[0]["id"], key)
+            return
+        if pending_security:
+            assert_recorded(answered)
+            self.assertIn("no trusted comment carries its receipt", answered.stopped_because)
+            return
+        if answer == "accept":
+            self.assertEqual(answered.status, "VERIFICATION_INCOMPLETE")
+            self.assertEqual(answered.pending_verification[0]["decision_key"], key)
+            self.assertEqual(answered.pending_verification[0]["decision"], "accept")
+            return
         assert_recorded(answered)
         self.assertEqual(answered.pending_verification, [])
         self.assertEqual(answered.status,

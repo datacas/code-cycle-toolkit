@@ -119,7 +119,8 @@ class StageLoop:
                 self.prepare_plan()
             except ValueError as error:
                 return self.stop(str(error), "BLOCKED", stop_reason="readiness_unconfirmed")
-        if self.verification_resume:
+        answer_resume = self.verification_answers and self.start_from in {"review", "rereview"}
+        if self.verification_resume and not answer_resume:
             stopped = self.verify_pending()
             if stopped is not None:
                 return stopped
@@ -226,12 +227,14 @@ class StageLoop:
             if stopped is not None:
                 return stopped
         elif ((self.parallel or self.plan_managed)
-                and (self.start_from == "rereview" or self.verification_resume)
+                and (self.start_from == "rereview" or self.verification_resume
+                     or (self.start_from == "review" and self.verification_answers))
                 and not (self.plan_managed and self.plan_partial)):
             clean, stopped = self.reusable_review()
             if stopped is not None:
                 return stopped
         elif (self.start_from == "review" and self.code_host == "github" and not self.local_only
+              and not (self.plan_partial and self.verification_answers)
               and self.trusted_authors and hasattr(self.remote, "publish_review")):
             clean, stopped = self.reusable_review()
             if stopped is not None:
@@ -239,7 +242,12 @@ class StageLoop:
         if clean is not None:
             role, verdict = clean[0], clean[1]
             self.report.verdict = verdict
+            if answer_resume and self.verification_resume and verdict in self.api.CLEAN_REVIEW_STATUSES:
+                stopped = self.verify_pending()
+                if stopped is not None:
+                    return stopped
         elif self.start_from in {"implement", "review"}:
+            self.verification_resume = False
             role = "review"
             reported, stopped = self.advance("review", change_request_id=self.state.change_request_id)
             if stopped is not None:
@@ -247,6 +255,7 @@ class StageLoop:
             verdict = reported.status
             self.report.verdict = verdict
         elif self.start_from == "rereview":
+            self.verification_resume = False
             role = "rereview"
             reported, stopped = self.advance("rereview", "Re-review the change after the fixes.",
                                         change_request_id=self.state.change_request_id)
@@ -267,6 +276,8 @@ class StageLoop:
         blocker_detail = ""
         while True:
             if (self.parallel or self.plan_managed) and verdict in self.api.CLEAN_REVIEW_STATUSES:
+                # A clean receipt can predate plan bindings. Gate the recovered
+                # checks on reuse, or the new results after a fresh review.
                 stopped = self.verification_barrier()
                 if stopped is not None:
                     return stopped
