@@ -418,10 +418,18 @@ def _stage_reported(result: CheckResult) -> CheckResult:
 
 
 @dataclass(frozen=True)
+class CheckOwner:
+    id: str
+    executor: str
+    profile: str
+
+
+@dataclass(frozen=True)
 class VerificationPlan:
     criteria: Criteria
     checks: tuple[Check, ...] = ()
     results: tuple[CheckResult, ...] = ()  # append-only history, including stale HEADs
+    previous_owners: tuple[CheckOwner, ...] = ()
 
     def __post_init__(self) -> None:
         # Legacy records carry no binding. Attribute them once to their owning
@@ -444,6 +452,10 @@ class VerificationPlan:
             if check.id in ids:
                 raise _invalid_field("check.id", check.id, "a unique check ID")
             ids.add(check.id)
+        for owner in self.previous_owners:
+            if (owner.id not in ids or not all(isinstance(value, str) and value.strip()
+                                               for value in (owner.executor, owner.profile))):
+                raise _invalid_field("previous_owners", owner, "a frozen check ID and its prior owner")
         for result in self.results:
             result.validate()
             if result.id not in ids:
@@ -486,16 +498,24 @@ class VerificationPlan:
         plan.validate()
         return plan
 
-    def transfer_to_fallback(self, executor: str, profile: str) -> VerificationPlan:
-        """Only the runtime's completed fallback dispatch can transfer ownership."""
-        if executor in {"unknown", "runtime"} or profile in {"unknown", "runtime"}:
+    def transfer_to_fallback(self, executor: str, profile: str, *,
+                             used_fallback: bool = True) -> VerificationPlan:
+        """A fallback starts a handoff. Later code stages can move those checks again."""
+        if (executor in {"unknown", "runtime"} or profile in {"unknown", "runtime"}
+                or not used_fallback and not self.previous_owners):
             return self
-        checks = tuple(
-            replace(check, executor=executor, profile=profile)
-            if check.executor not in {"runtime", executor} and check.profile != "runtime"
-            else check
-            for check in self.checks)
-        return replace(self, checks=checks)
+        transferred = {owner.id for owner in self.previous_owners}
+        owners = list(self.previous_owners)
+        checks = []
+        for check in self.checks:
+            if (check.executor not in {"runtime", executor} and check.profile != "runtime"
+                    and (used_fallback or check.id in transferred)):
+                previous = CheckOwner(check.id, check.executor, check.profile)
+                if previous not in owners:
+                    owners.append(previous)
+                check = replace(check, executor=executor, profile=profile)
+            checks.append(check)
+        return replace(self, checks=tuple(checks), previous_owners=tuple(owners))
 
     def record(self, result: CheckResult) -> VerificationPlan:
         plan = replace(self, results=(*self.results, result))
@@ -518,9 +538,12 @@ class VerificationPlan:
     def selection(self, check_id: str, head_sha: str) -> dict[str, Any]:
         """Explain the effective entry without changing append-only history."""
         binding = self.binding(check_id)
+        bindings = [binding]
+        bindings.extend({**binding, "executor": owner.executor, "profile": owner.profile}
+                        for owner in self.previous_owners if owner.id == check_id)
         candidates = [(index, result) for index, result in enumerate(self.results)
                       if result.id == check_id and result.head_sha == head_sha
-                      and result.binding is not None and dict(result.binding) == binding]
+                      and result.binding in bindings]
         executed = [(index, result) for index, result in candidates
                     if result.result in {"pass", "fail"}]
         chosen = (executed or candidates)[-1] if candidates else None
@@ -550,16 +573,20 @@ class VerificationPlan:
 
     def to_dict(self) -> dict[str, Any]:
         self.validate()
-        return {"criteria": self.criteria.to_dict(),
+        data = {"criteria": self.criteria.to_dict(),
                 "checks": [check.to_dict() for check in self.checks],
                 "results": [result.to_dict() for result in self.results]}
+        if self.previous_owners:
+            data["previous_owners"] = [asdict(owner) for owner in self.previous_owners]
+        return data
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> VerificationPlan:
         try:
             plan = cls(Criteria.from_dict(value["criteria"]),
                        tuple(Check.from_dict(item) for item in value.get("checks", ())),
-                       tuple(CheckResult.from_dict(item) for item in value.get("results", ())))
+                       tuple(CheckResult.from_dict(item) for item in value.get("results", ())),
+                       tuple(CheckOwner(**item) for item in value.get("previous_owners", ())))
             plan.validate()
             return plan
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -799,6 +826,9 @@ def normalize_tests(tests: Mapping[str, Any], head_sha: str, *,
                                      "a prior check result object")
             prior = CheckResult.from_dict({**previous, "id": check.id},
                                           label=f"checks[{index}].history[{history_index}]")
+            # Only the runtime's existing history can supply a prior owner's evidence.
+            if dispatch_known and prior.binding is not None and prior.binding != plan.binding(check.id):
+                continue
             if prior not in plan.results:
                 plan = plan.record(_stage_reported(prior))
         for position, item in enumerate(

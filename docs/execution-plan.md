@@ -187,9 +187,15 @@ context and provenance, allows additions/promotions, and retains omitted
 entries. When a completed code stage uses a fallback on another executor, the
 runtime transfers ownership before normalizing the report. The next plan
 revision carries the new executor and profile even for omitted checks.
+The optional `previous_owners` list records each transferred check's ID and
+prior executor/profile pairs. A later completed code stage on a different
+executor transfers those checks again, including after resume. Plans without
+the list start with no recorded transfers.
 `record()` appends results with a binding to the frozen identity,
 configuration digest and provenance. `current()` chooses the latest executed
-`pass` or `fail` matching that binding and HEAD. Later permission stops, omitted
+`pass` or `fail` matching the current or a recorded prior owner for that check.
+The HEAD, command, context, level, configuration and provenance must still
+match. Later permission stops, omitted
 checks and time limits without execution cannot supersede executed evidence.
 A later executed failure supersedes a pass; a subsequent executed pass supersedes
 that failure. With no executed evidence, the latest matching unexecuted attempt

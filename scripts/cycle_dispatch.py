@@ -1267,10 +1267,11 @@ class StageDispatch:
                             outcome.decision.profile if outcome.decision else "unknown"),))
                 # The agent echoes the pre-dispatch identity. Apply the trusted
                 # handoff first, even for checks omitted from the report.
-                if (outcome.succeeded and outcome.result is not None
-                        and outcome.decision is not None and outcome.decision.used_fallback):
+                if (outcome.succeeded and reported.completes(role, self.ci_policy)
+                        and outcome.result is not None and outcome.decision is not None):
                     self.state.verification_plan = self.state.verification_plan.transfer_to_fallback(
-                        outcome.result.executor, outcome.decision.profile)
+                        outcome.result.executor, outcome.decision.profile,
+                        used_fallback=outcome.decision.used_fallback)
                 test_payload, self.state.verification_plan = self.api._normalize_test_payload(
                     test_payload, self.state.verification_plan,
                     dispatched_executor=(outcome.result.executor if outcome.result else "unknown"),
