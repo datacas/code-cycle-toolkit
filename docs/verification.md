@@ -362,6 +362,10 @@ period is allowed inside a bold label or after it. The section is a flat list
 at column zero using `-`, `+`, `*`, `1.` or `1)` markers and optional Markdown
 checkboxes; another heading or a bold label ends it. Punctuated labels may
 include prose on the same line, such as `**Label.** text` or `**Label:** text`.
+A plain paragraph starting at column zero after a blank line also ends the
+list. A trailing `Related: #450` paragraph stays outside the criteria. Blank
+lines between items are allowed. Prose between items, nested lists and
+blockquoted list items such as `> - A` still require refinement.
 Bold markup inside a list item does not end the section. Empty, missing,
 duplicate, placeholder or unparseable sections produce deterministic `needs_refinement`
 before any implementation, even with issue review off or difficulty 1. They

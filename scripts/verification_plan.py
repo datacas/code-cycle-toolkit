@@ -79,7 +79,9 @@ class Criteria:
 # Closed grammar: a section consists of one flat list, not arbitrary prose.
 _LABEL = r"(?:Acceptance criteria|Criterios de aceptación)"
 _HEADING = re.compile(rf"^\s*(?:#{{1,6}}\s+({_LABEL})\s*[:.]?\s*#*|\*\*({_LABEL})[:.]?\*\*[:.]?)\s*$", re.I)
-_ITEM = re.compile(r"^(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(\S.*)$")
+_MARKER = r"(?:[-+*]|\d+[.)])"
+_LIST_LINE = re.compile(rf"^\s*(?:>\s*)*{_MARKER}(?:\s|$)")
+_ITEM = re.compile(rf"^{_MARKER}\s+(?:\[[ xX]\]\s+)?(\S.*)$")
 _SECTION = re.compile(r"^\s*(?:#{1,6}\s+|\*\*[^*]+\*\*[:.]?\s*$|\*\*[^*]+[.:]\*\*[:.]?\s+\S.*$)")
 
 
@@ -95,13 +97,21 @@ def parse_criteria(provider: str, body: str | None) -> Criteria:
     if len(starts) != 1:
         return Criteria(provider, digest, "needs_refinement", reason="one acceptance-criteria section required")
     items: list[str] = []
-    for line in lines[starts[0] + 1:]:
+    trailing_prose = False
+    for index in range(starts[0] + 1, len(lines)):
+        line = lines[index]
         if _SECTION.match(line):
             break
         if not line.strip():
             continue
+        # Keep scanning after a paragraph so a later list item, even a nested
+        # or quoted one, still makes the section invalid.
+        starts_paragraph = not lines[index - 1].strip() and not line[0].isspace()
+        if items and (trailing_prose or starts_paragraph) and not _LIST_LINE.match(line):
+            trailing_prose = True
+            continue
         match = _ITEM.fullmatch(line)
-        if not match:
+        if not match or trailing_prose:
             return Criteria(provider, digest, "needs_refinement", reason="criteria must be a flat Markdown list")
         text = match.group(1).strip()
         if text in {"...", "TODO", "TBD"}:
