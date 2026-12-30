@@ -252,7 +252,10 @@ class TableConsentTests(unittest.TestCase):
     def test_git_unknown_global_option_retains_disclosed_exact_consent(self):
         # PA-23 permits a user-selected Git wrapper with its own option grammar.
         # Its harmless direct baseline must remain executable after consent.
-        (self.bin / "git").symlink_to("/bin/echo")
+        # A multicall /bin/echo can reject being invoked under the name "git".
+        wrapper = self.bin / "git"
+        wrapper.write_text('#!/bin/sh\nexec /bin/echo "$@"\n')
+        wrapper.chmod(0o755)
         command = f"PATH={shlex.quote(str(self.bin))} git --fixture-global-option HEAD status"
         direct = subprocess.run(["git", "--fixture-global-option", "HEAD", "status"],
             cwd=self.root, env={**os.environ, "PATH": str(self.bin)},
