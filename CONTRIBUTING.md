@@ -31,6 +31,14 @@ Documentation lives in `docs/`, indexed by [docs/README.md](docs/README.md).
 Each concept has one main page. `README.md` summarises and links rather than
 repeating. When a change alters behaviour, update the page that owns that topic.
 
+## External contributions
+
+Before opening a pull request, link the issue it addresses, keep it to one
+concern, disclose any AI assistance, and list the commands you ran with their
+results. Changes to workflows, installers, permissions, hooks, or dependencies
+must be agreed in an issue before you open the pull request. Maintainers follow
+the [external contribution review procedure](docs/external-contributions.md).
+
 Every issue reviews the documentation before it closes, including what GitHub
 shows (`README.md`, this file, `AGENTS.md`, templates and skill pages): update
 what changed, add what is new, and say in the pull request which pages you

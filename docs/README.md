@@ -13,16 +13,17 @@ Guides are listed in reading order. Each one has one main topic and links to the
 | 3 | [Skills reference](skills.md) | know what each of the sixteen skills takes, does, and returns |
 | 4 | [Review lifecycle](review-cycle.md) | understand stable `REV-xxx` finding identities, review publication, severities, statuses, dispositions, and run lines |
 | 5 | [Verification](verification.md) | know what counts as evidence and when a stage stops to ask |
+| 6 | [External contributions](external-contributions.md) | submit and review contributions from outside the project |
 
 ## Configure and operate
 
 | # | Guide | Read it when you want to… |
 |---|---|---|
-| 6 | [Routing and models](routing.md) | change models, executors, efforts, or fallbacks, or try Jev or a calibration |
-| 7 | [Configuration](configuration.md) | look up every `.code-cycle.yml` key, invocation parameter, CLI flag, and environment variable |
-| 8 | [Providers](provider-contract.md) | combine GitHub, Plane, or Jira with GitHub or Bitbucket |
-| 9 | [Telemetry and `cc-stats`](telemetry.md) | know what is recorded locally and read the report |
-| 10 | [Optional workspace tools](workspace-tools.md) | know which host tools help, what they are not, and how dispatched stages see them |
+| 7 | [Routing and models](routing.md) | change models, executors, efforts, or fallbacks, or try Jev or a calibration |
+| 8 | [Configuration](configuration.md) | look up every `.code-cycle.yml` key, invocation parameter, CLI flag, and environment variable |
+| 9 | [Providers](provider-contract.md) | combine GitHub, Plane, or Jira with GitHub or Bitbucket |
+| 10 | [Telemetry and `cc-stats`](telemetry.md) | know what is recorded locally and read the report |
+| 11 | [Optional workspace tools](workspace-tools.md) | know which host tools help, what they are not, and how dispatched stages see them |
 
 ## Reference and design
 
