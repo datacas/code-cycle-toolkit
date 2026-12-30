@@ -51,8 +51,10 @@ class ValidateWorkflowTests(unittest.TestCase):
         self.assertRegex(body, r"(?m)^    runs-on: ubuntu-latest$")
         self.assertNotRegex(body, r"(?i)self-hosted")
 
-        invocations = re.findall(r"(?<![A-Za-z0-9_-])python3\b", text)
-        isolated = re.findall(r"(?<![A-Za-z0-9_-])python3 -I\b", text)
+        # Match python, python3 and python3.x, so no spelling escapes the check.
+        interpreter = r"(?<![A-Za-z0-9_-])python(?:3(?:\.\d+)?)?(?![A-Za-z0-9_.-])"
+        invocations = re.findall(interpreter, text)
+        isolated = re.findall(interpreter + r" -I\b", text)
         self.assertGreater(len(invocations), 0)
         self.assertEqual(len(invocations), len(isolated))
 
