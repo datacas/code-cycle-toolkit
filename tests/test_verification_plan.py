@@ -65,12 +65,33 @@ class CriteriaTests(unittest.TestCase):
                 self.assertEqual(parsed.status, "evaluable")
                 self.assertEqual(parsed.items, ("A", "B"))
 
+    def test_issue_584_trailing_paragraph_ends_criteria(self):
+        parsed = criteria("**Acceptance criteria.**\n\n- A\n- B\n\n"
+                          "Related: #450, #464, #550, #563.\n")
+        self.assertEqual(parsed.status, "evaluable")
+        self.assertEqual(parsed.items, ("A", "B"))
+
+    def test_blank_lines_between_items_and_wrapped_trailing_prose(self):
+        parsed = criteria("## Acceptance criteria\n1. A\n\n2. B\n \n"
+                          "2026.12 notes\n-version is supported.\n\n## Tests\n- C")
+        self.assertEqual(parsed.status, "evaluable")
+        self.assertEqual(parsed.items, ("A", "B"))
+
     def test_malformed_criteria_remain_needs_refinement(self):
         for body, reason in (
             ("## Acceptance criteria\nprose", "criteria must be a flat Markdown list"),
             ("## Acceptance criteria\n- Works\n**Prose** is still prose.",
              "criteria must be a flat Markdown list"),
             ("## Acceptance criteria\n- Works\n  - nested", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\nProse\n\n- B", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\n  continuation", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\n    code", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\n  - nested", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\n-", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\nProse\n  1. nested", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\n> - quoted item", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\nProse\n> > 1) nested", "criteria must be a flat Markdown list"),
+            ("## Acceptance criteria\n- A\n\n- TBD", "placeholder criterion"),
             ("## Acceptance criteria\n- TODO", "placeholder criterion"),
             ("## Acceptance criteria\n", "acceptance-criteria list is empty"),
         ):
