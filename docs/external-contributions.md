@@ -20,10 +20,10 @@ or a contributor's history does not replace review of the diff.
    Review the full diff for secret exposure, untrusted input, privilege changes,
    and unexpected network or file access. Record the audit and its result in the
    pull request.
-4. Run the relevant checks and inspect their results. Review the exact head SHA
-   that was reviewed, and confirm the CI result is for that same SHA. Merge only
-   that reviewed head after its required checks pass. If the head moves, review
-   the new changes and confirm checks for the new head before merging.
+4. Run the relevant checks and inspect their results. Record the head SHA you
+   reviewed, then confirm the CI result and the merge use that same SHA. Merge
+   only that reviewed head after its required checks pass. If the head moves,
+   review the new changes and confirm checks for the new head before merging.
 5. Apply the same review to each contribution. Earlier merged pull requests do
    not reduce the review required for later ones. Merged contributions alone
    never grant write access; access is a separate maintainer decision under the
@@ -34,7 +34,7 @@ or a contributor's history does not replace review of the diff.
 Maintainers must verify these settings in GitHub and keep them in force:
 
 - In GitHub Actions' fork workflow approval setting, select **Require approval
-  for all outside collaborators** so every external contributor's workflow run
+  for all external contributors** so every external contributor's workflow run
   requires maintainer approval before it runs.
 - Protect the default branch so required checks must pass before merge and
   changes cannot bypass the review and check requirements.
