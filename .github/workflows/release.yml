@@ -1,7 +1,9 @@
 name: Release
 
 # Publishes a GitHub release when a merge to main carries a version that has
-# no tag yet. Merges are gated by the required pull-request validation checks.
+# no tag yet. It uses a GitHub-hosted runner and isolated Python so repository
+# files cannot shadow the standard library. Merges are gated by the required
+# pull-request validation checks.
 #
 # To release: bump "version" in both plugin manifests, move the CHANGELOG's
 # [Unreleased] entries under "## [X.Y.Z] - YYYY-MM-DD", and merge. Merges that
@@ -18,7 +20,7 @@ permissions:
 jobs:
   release:
     name: Tag and publish
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-latest
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'push'
@@ -38,8 +40,8 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          claude_version=$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')
-          codex_version=$(python3 -c 'import json; print(json.load(open(".codex-plugin/plugin.json"))["version"])')
+          claude_version=$(python3 -I -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')
+          codex_version=$(python3 -I -c 'import json; print(json.load(open(".codex-plugin/plugin.json"))["version"])')
           if [ "$claude_version" != "$codex_version" ]; then
             echo "::error::Manifest versions disagree: claude=$claude_version codex=$codex_version"
             exit 1
@@ -78,15 +80,15 @@ jobs:
             echo "Full details are in [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/v${version}/CHANGELOG.md)."
           } > notes.md
 
-      # The self-hosted runner has no GitHub CLI, so the release is created
-      # through the REST API with the Python the step above already needs.
+      # Create the release through the REST API; isolated Python prevents the
+      # checked-out repository from shadowing standard-library modules.
       - name: Tag and publish the release
         if: steps.existing.outputs.exists == 'false'
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, urllib.error, urllib.request
 
           tag = os.environ["RELEASE_TAG"]

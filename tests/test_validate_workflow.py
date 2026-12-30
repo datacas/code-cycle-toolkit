@@ -38,6 +38,47 @@ class ValidateWorkflowTests(unittest.TestCase):
         self.assertNotIn("workflow_run:", text)
         self.assertIn("TARGET_SHA: ${{ github.sha }}", text)
 
+    def test_release_job_uses_hosted_runner_and_isolated_python(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        job = re.search(
+            r"(?ms)^  release:\n(?P<body>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+        )
+        self.assertIsNotNone(job, "workflow must declare the release job")
+        body = job.group("body")
+        self.assertRegex(body, r"(?m)^    runs-on: ubuntu-latest$")
+        self.assertNotRegex(body, r"(?i)self-hosted")
+
+        invocations = re.findall(r"(?<![A-Za-z0-9_-])python3\b", text)
+        isolated = re.findall(r"(?<![A-Za-z0-9_-])python3 -I\b", text)
+        self.assertGreater(len(invocations), 0)
+        self.assertEqual(len(invocations), len(isolated))
+
+    def test_release_permissions_and_tagged_release_behavior_are_preserved(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertRegex(text, r"(?m)^permissions:\n  contents: read$")
+        release_job = re.search(
+            r"(?ms)^  release:\n(?P<body>.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+        )
+        self.assertIsNotNone(release_job)
+        self.assertRegex(release_job.group("body"), r"(?m)^      contents: write$")
+
+        self.assertIn(
+            "Tag ${{ steps.version.outputs.tag }} already exists; nothing to release.",
+            text,
+        )
+        self.assertIn("if: steps.existing.outputs.exists == 'false'", text)
+        self.assertIn('"tag_name": tag', text)
+        self.assertIn('"target_commitish": os.environ["TARGET_SHA"]', text)
+        self.assertIn('"body": open("notes.md", encoding="utf-8").read()', text)
+        self.assertIn('index($0, "## [" v "]") == 1', text)
+        self.assertIn("CHANGELOG.md > section.md", text)
+
     def test_validation_triggers_and_concurrency_preserve_required_runs(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
 

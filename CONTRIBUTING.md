@@ -210,7 +210,9 @@ and output language; this repository's rule does not change their portability.
 - Test one manual skill and one complete cycle in each supported host.
 - Merge. Pull requests run `Validate package`; the `main` branch rules require
   those checks before merge. `.github/workflows/release.yml` runs on the merge
-  push independently of validation. When the manifest version has no tag yet, it creates `vX.Y.Z` on that
-  commit and publishes a GitHub release whose notes are the version's
-  `CHANGELOG.md` section. A merge that leaves the version unchanged releases
-  nothing. It can also be started by hand from the Actions tab.
+  push independently of validation on a GitHub-hosted runner. Its Python
+  commands use isolated mode so checked-out files cannot shadow standard
+  library modules. When the manifest version has no tag yet, it creates
+  `vX.Y.Z` on that commit and publishes a GitHub release whose notes are the
+  version's `CHANGELOG.md` section. A merge that leaves the version unchanged
+  releases nothing. It can also be started by hand from the Actions tab.
