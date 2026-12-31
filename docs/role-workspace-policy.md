@@ -71,6 +71,18 @@ write-capable role access to the implementer's tree.
 
 See also [Routing and models → Workspace policy](routing.md#workspace-policy) for how this constrains which executor each profile may use.
 
+### Runtime worktree setup (#589)
+
+Before a native stage starts, the runtime applies the repository's
+`code_cycle.worktree.setup` to the checkout that stage really uses: the task
+worktree of `implement` and `resolve`, and the disposable clone of `review`,
+`rereview` and `verify`. What the setup leaves in a review clone is that
+clone's baseline: it is not reported as a reviewer's change, while any later
+edit still is. A copied file is ignored by Git, so it is no stage change in a
+writing stage and never part of the source checkout's fingerprint. A setup that
+fails or waits for consent stops the dispatch before the agent starts, and the
+clone is removed. See [Configuration → Worktree setup](configuration.md#worktree-setup).
+
 ## GitHub upload from a writing stage
 
 Native `implement` and `resolve` stages run the installed `publication.py`

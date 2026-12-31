@@ -66,6 +66,7 @@ cycle_session.py
 cycle_cli.py
 cycle_workspace.py
 workspace_setup.py
+worktree_setup.py
 cycle_state.py
 cycle_resume.py
 cycle_plan.py

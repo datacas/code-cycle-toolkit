@@ -377,8 +377,12 @@ class CycleRecorder:
         consent: ConsentBroker | None = None,
         journal: Journal | None = None,
         publication_observer: Callable[[str | None, str, str | None], dict[str, Any] | None] | None = None,
+        worktree_setup: Any = None,
     ) -> None:
         self.telemetry = telemetry
+        # The repository's `code_cycle.worktree.setup` (#589), already resolved
+        # by the caller; None when the caller runs no setup.
+        self.worktree_setup = worktree_setup
         # What the code host and the checkout say about the published branch;
         # injectable so a test needs no network (#364).
         self.publication_observer = publication_observer or observe_publication
@@ -1119,6 +1123,12 @@ class CycleRecorder:
             if run.role in sp.REVIEW_ROLES:
                 grant_kwargs["consent_broker"] = self.consent
         run.sandbox_grants = tuple(grant_kwargs.get("sandbox_grants", ()))
+        if self.worktree_setup is not None:
+            # Run by the dispatch layer in the checkout the stage really uses,
+            # which for a review is a clone that does not exist yet (#589).
+            grant_kwargs["worktree_setup"] = partial(
+                self.worktree_setup.run, role=run.role, consent=self.consent,
+                executor=target.executor)
         try:
             return dispatch(decision, f"{run.task}\n\n{run.environment_context}\n\n{permission_context}\n\n{routing_context(decision)}",
                             self.registry,
@@ -1798,6 +1808,20 @@ class CycleRecorder:
         fallback was selected earlier in this stage.
         """
         consent, blocker = self.consent, attempt.blocker
+        setup_evidence = result.artifacts.get("worktree_setup")
+        if isinstance(setup_evidence, dict) and blocker is not None:
+            # The executor's own deny rule hides a file the setup copied (#589):
+            # a sandbox grant would not lift it, so none is requested.
+            from worktree_setup import denial_for_blocker
+            denial = denial_for_blocker(setup_evidence.get("unreadable"), blocker)
+            if denial is not None:
+                self._journal("failure", role=run.role, component="worktree_setup",
+                              status="executor_deny_rule", reason=denial["rule"],
+                              detail=f"{denial['path']} is hidden by {denial['source']}")
+                return replace(result, detail=(
+                    f"{result.detail}; {denial['path']} exists but the executor's own deny "
+                    f"rule `{denial['rule']}` in {denial['source']} prevents reading it: an "
+                    "executor limit no toolkit grant can lift, so none is offered"))
         grant = (consent.grant_for(blocker)
                  if blocker is not None and consent is not None
                  and not attempt.known_prerequisite

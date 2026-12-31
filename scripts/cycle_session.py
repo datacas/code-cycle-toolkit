@@ -152,6 +152,7 @@ class CycleSession(PlanRuntime, StageDispatch, PublicationHistory, ReviewGate, S
             ci_policy=self.ci_policy,
             consent=self.consent,
             publication_observer=self.publication_observer,
+            worktree_setup=options.get("worktree_setup"),
         )
         self.journal = self.api.Journal(self.telemetry.path, self.repo_id, self.task_id, self.recorder.cycle_id,
                           change_request_id=self.state.change_request_id)

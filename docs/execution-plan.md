@@ -345,3 +345,12 @@ execution profile, objective, and stage policies described in
 `run_cycle.py --dry-run [--json]` prints it. Routing, metrics, and plugin loading
 stay out of this contract. #330
 can consume the same contract in supervised Orca cycles.
+
+When the repository declares `code_cycle.worktree.setup` (#589), the plan's
+`effective_configuration.worktree_setup` lists every step in order: its action
+(`copy` or `run`), its paths or command, its source (`template` or `local`) and
+the stages it applies to, plus whether local files are opted in for review
+clones. The readable plan prints the same list under `worktree setup`. The
+entry is absent when nothing is declared, so such a plan is unchanged. The plan
+shows the steps and decides nothing about them; see
+[Configuration → Worktree setup](configuration.md#worktree-setup).

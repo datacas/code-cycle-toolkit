@@ -346,6 +346,10 @@ def main(api: Any, argv: list[str] | None = None) -> int:
                 issue_review=issue_review,
                 continue_work=args.continue_work,
                 worktree_dir=worktree_dir,
+                # None for a checkout the user chose with --workspace current:
+                # that one is theirs, and its setup is left to them (#589).
+                worktree_setup=api.worktree_setup_runtime(
+                    config, args.cwd, managed=worktree_dir is not None),
                 workspace=args.workspace,
                 work_item_provider=work_item_provider,
                 work_item_repository=work_item_repository,

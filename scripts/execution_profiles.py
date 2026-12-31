@@ -676,8 +676,14 @@ def build_plan(resolved: ResolvedExecution, *, repository: str, work_item: str,
                signals: PlanSignals | None = None, start_from: str = "implement",
                continue_work: bool = False, change_request: str | None = None,
                plan_id: str | None = None, base_ref: str | None = None,
-               provenance: str = "dry_run") -> ExecutionPlan:
-    """The plan for one cycle, or an `ExecutionConfigError` naming every conflict."""
+               provenance: str = "dry_run",
+               worktree_setup: dict[str, Any] | None = None) -> ExecutionPlan:
+    """The plan for one cycle, or an `ExecutionConfigError` naming every conflict.
+
+    `worktree_setup` is the repository's declared `code_cycle.worktree.setup`
+    (#589), as `worktree_setup.describe` returns it: each step and the stages
+    it applies to. It is shown, not decided, here; None when nothing is declared.
+    """
     if start_from not in START_ORDER:
         raise ExecutionConfigError(f"unknown start point {start_from!r}")
     builder = _Builder(resolved, signals or PlanSignals(), start_from, continue_work,
@@ -705,6 +711,8 @@ def build_plan(resolved: ResolvedExecution, *, repository: str, work_item: str,
                       "change_request": change_request},
             "signals": {"difficulty": builder.signals.difficulty,
                         "security_sensitive": builder.signals.security_sensitive},
+            # Present only when declared, so a plan without it is unchanged.
+            **({"worktree_setup": worktree_setup} if worktree_setup is not None else {}),
         },
         effective_policy={
             "profile_intent": PROFILE_INTENT[resolved.profile.value],
@@ -803,6 +811,10 @@ def render_text(plan: ExecutionPlan) -> str:
             lines.append(f"      runs within {stage.embedded_in}")
         if stage.depends_on:
             lines.append(f"      after {', '.join(stage.depends_on)}")
+    declared_setup = configuration.get("worktree_setup")
+    if isinstance(declared_setup, dict):
+        from worktree_setup import render_lines
+        lines += ["", *render_lines(declared_setup)]
     lines += ["", "controls:"]
     for control in plan.controls:
         timing = (f", timing {control.timing} from {control.timing_source}"

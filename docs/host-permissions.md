@@ -1347,6 +1347,36 @@ Docker access is in practice root on the host.
 Codex rejections are not reported this way yet: how `codex exec` reports a
 command its sandbox or execpolicy refused has not been verified.
 
+## Worktree setup decisions
+
+The runtime's [worktree setup](configuration.md#worktree-setup) (#589) asks
+through the same consent broker, with its own kind,
+`worktree_setup_consent`. The runtime acts on these decisions itself: they are
+never handed to an executor, never appear in a stage's command table, and their
+scope names `runtime` as executor, so one answer holds whichever agent a stage
+is routed to.
+
+| Question | Bound to | Asked when |
+|---|---|---|
+| Run a setup command | the exact command text and where it runs: implement and resolve worktrees, or review clones | a declared `run` step applies to the stage and has not run in that checkout |
+| Copy local files to review clones | the exact list of source and destination paths | the working configuration sends local files to a review, rereview or verify clone that the base branch does not declare |
+| Copy a template to a missing `env_file` | the exact list of template and destination paths | nothing is declared, a Compose `env_file` is missing and a tracked template exists |
+
+Each question offers this cycle, this repository or deny. Forever is never
+offered: these decisions name paths and commands of one repository. A changed
+command or list is a new question. Deny skips the step and the stage continues.
+An unanswered question stops the cycle with `permission_required` before the
+agent starts; `--grant <id>=cycle|persistent|deny` answers it on the next run.
+A repository answer is stored in the consent store, listed with the other
+decisions and revocable in the same way.
+
+The question never shows file contents, only paths and command text.
+
+When the executor's own deny rule hides a file the setup handles, the stage's
+result names the rule and its settings file, and no sandbox grant is offered
+for that blocker: a toolkit grant cannot lift an executor rule (see
+[Agent capability parity](#agent-capability-parity)).
+
 ## Limitations
 
 - **Codex has no per-stage command table.** Its isolation is files and network
