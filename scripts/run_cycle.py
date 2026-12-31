@@ -75,6 +75,7 @@ except ModuleNotFoundError:
     from .gh_environment import apply_gh_environment_defaults
 import user_choices
 import triage_repair
+import worktree_setup as worktree_setup_module
 from cycle import CycleInterrupted, CycleRecorder, StageOutcome
 from execution_plan import (
     ExecutionPlan,
@@ -188,7 +189,7 @@ DEFAULT_WORKTREE_DIR = ".worktree"
 
 #: The keys under `code_cycle` this driver reads itself.
 DRIVER_KEYS = frozenset({"repository", "profiles", "routing", "issue_review",
-                         "resolve", "worktree_dir", "allowed_commands", "ci",
+                         "resolve", "worktree_dir", "worktree", "allowed_commands", "ci",
                          "docker", "user_choices", "execution"})
 
 #: The keys under `code_cycle.ci` (#228), all read by this driver.
@@ -464,7 +465,7 @@ def load_config(path: Path) -> dict:
         "code_cycle.routing", "code_cycle.calibration",
         "code_cycle.issue_review", "code_cycle.resolve",
         "code_cycle.allowed_commands", "code_cycle.ci", "code_cycle.docker",
-        "code_cycle.execution", "code_cycle.recovery",
+        "code_cycle.execution", "code_cycle.recovery", "code_cycle.worktree",
     ):
         section, value = config, None
         for part in key.split("."):
@@ -602,7 +603,49 @@ def load_config(path: Path) -> dict:
     except (RouterError, JevConfigError, IssueReviewConfigError,
             ExecutionConfigError) as error:
         raise CycleDriverError(str(error)) from error
+    try:
+        worktree_setup_module.parse(config)
+    except worktree_setup_module.SetupError as error:
+        raise CycleDriverError(f"{path}: {error}") from error
     return config
+
+
+def _worktree_config_from_text(text: str) -> dict:
+    """The mapping of a `.code-cycle.yml` read from Git, for its `worktree` key only."""
+    import yaml
+    config = yaml.safe_load(text)
+    return config if isinstance(config, dict) else {}
+
+
+def worktree_setup_runtime(config: dict, cwd: str | None, *, managed: bool,
+                           run=subprocess.run) -> worktree_setup_module.Runtime:
+    """The repository's worktree setup for one cycle (#589).
+
+    Local files are read from the user's own checkout, the main worktree. What
+    reaches a review clone is trusted only as the base branch declares it, so
+    that declaration is read from Git when this one sends a local file there.
+    """
+    setup = worktree_setup_module.parse(config)
+    root = Path(cwd).resolve() if cwd else None
+    source_root = (_main_worktree_root(root, run) or root) if root is not None else None
+    base_setup, base_note = None, "no checkout to read the base branch from"
+    if source_root is not None and any(
+            setup.local_pairs(role) for role in worktree_setup_module.CLONE_STAGES):
+        # `repository.default_branch` is deliberately not a candidate: `config`
+        # can be the reviewed branch's own file, and a branch that named itself
+        # there would have its own declaration read as the base one. Without
+        # `origin/HEAD`, `main` or `master`, nothing is trusted and the user is
+        # asked for the exact file list.
+        candidates = tuple(
+            ref for name in ("main", "master")
+            for ref in (f"refs/remotes/origin/{name}", f"refs/heads/{name}"))
+        base_setup, base_note = worktree_setup_module.base_setup_of(
+            source_root, CONFIG_NAME, candidates, _worktree_config_from_text, run)
+    return worktree_setup_module.Runtime(
+        setup, source_root=source_root, base_setup=base_setup, base_note=base_note,
+        managed=managed,
+        commands=tuple(command for command in (
+            allowed_test_command(config), *allowed_verify_commands(config)) if command))
 
 
 def allowed_test_command(config: dict) -> str | None:
@@ -2620,6 +2663,7 @@ def run_cycle(
     security_rule=None,
     orca_context=None,
     orca_action: str = "launch",
+    worktree_setup: Any = None,
 ) -> CycleReport:
     """[issue_review ->] implement -> review -> (resolve -> rereview)*, recorded.
 
@@ -3380,8 +3424,14 @@ def execution_plan_of(args, config: dict[str, Any], repo: str,
     """Build the plan for this invocation; conflicts are refused here, before any effect."""
     resolved = execution_of(args, config)
     try:
+        declared = worktree_setup_module.parse(config)
+    except worktree_setup_module.SetupError as error:
+        raise CycleDriverError(str(error)) from error
+    try:
         return build_plan(
             resolved, repository=repo, work_item=args.task,
+            worktree_setup=(worktree_setup_module.describe(declared)
+                            if declared.configured else None),
             signals=PlanSignals(difficulty=args.difficulty,
                                 security_sensitive=args.security_sensitive),
             start_from=args.start_from, continue_work=args.continue_work,

@@ -50,6 +50,15 @@ STORE_SCHEMA = 2
 #: The source of a `--grant` answer kept for this run only, never stored.
 RUN_ONLY_SOURCE = "--grant (this run)"
 
+#: Consent kinds whose operation carries its own `scope_policy`: the answers a
+#: person may give are the ones that policy lists, whatever the stage role.
+REDUCED_GUARANTEE_KIND = "reduced_guarantee_consent"
+#: A worktree setup decision (#589): the runtime runs it, not an executor.
+WORKTREE_SETUP_KIND = "worktree_setup_consent"
+SCOPE_POLICY_KINDS = frozenset({REDUCED_GUARANTEE_KIND, WORKTREE_SETUP_KIND})
+#: The executor name of a decision the runtime itself acts on.
+RUNTIME_EXECUTOR = "runtime"
+
 
 def _source_rank(source: str | None) -> int:
     """How near a decision is to the work in hand: a smaller number wins."""
@@ -285,6 +294,30 @@ def compose_timeout(op: dict[str, Any] | None) -> bool:
     return isinstance(compose, dict) and compose.get("resolution") == "timeout"
 
 
+#: The answers each `scope_policy` accepts, in the order a hint lists them.
+SCOPE_POLICY_ANSWERS = {
+    "cycle": (ALLOW_CYCLE, DENY),
+    "cycle_repository": (ALLOW_CYCLE, ALLOW_PERSISTENT, DENY),
+    "cycle_repository_global": (ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY),
+}
+
+
+def answer_choices(op: dict[str, Any] | None) -> tuple[str, ...]:
+    """The `--grant` answers `apply_answer` accepts for this operation.
+
+    A hint that lists an answer the operation refuses sends the user into the
+    same stop again, so the hint and the check read the same table.
+    """
+    operation = op or {}
+    if operation.get("kind") in SCOPE_POLICY_KINDS:
+        policy = operation.get("scope_policy")
+        return SCOPE_POLICY_ANSWERS.get(policy, (DENY,)) if isinstance(policy, str) else (DENY,)
+    sensitive = operation.get("sensitive")
+    if (isinstance(sensitive, dict) and sensitive.get("cycle_only")) or compose_timeout(operation):
+        return (ALLOW_CYCLE, DENY)
+    return (ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY)
+
+
 def make_grant(op: dict[str, Any], executor: str, platform: str) -> SensitiveGrant:
     pattern = json.dumps(op, sort_keys=True)
     program = _command_program(op) if op.get("tool") == "Bash" else "edit"
@@ -352,6 +385,10 @@ def from_entry(entry: dict[str, Any]) -> SensitiveGrant | None:
         except (GrantError, KeyError, TypeError, OSError, RuntimeError):
             return None
     op = entry.get("operation")
+    if isinstance(op, dict) and op.get("kind") == WORKTREE_SETUP_KIND:
+        # A worktree setup decision (#589) is bound to its exact text or file list.
+        from worktree_setup import grant_from_operation
+        return grant_from_operation(op, str(entry.get("platform")))
     if isinstance(op, dict) and op.get("version") == 2:
         try:
             if op.get("tool") != "Bash" or not isinstance(op.get("role"), str):
@@ -447,6 +484,11 @@ def refusal_question(grant: SensitiveGrant, scope: GrantScope, role: str,
                            "Full bindings are in the consent record. Approve this exact operation?")[:600],
                 "options": (["this cycle", "deny"] if sensitive.get("cycle_only") else
                             command_options(role, unique_path=unique)),
+                "recommended": None, "blocks": [f"grant:{grant.id}"]}
+    if op.get("kind") == WORKTREE_SETUP_KIND:
+        from worktree_setup import question_text
+        return {"id": question_id, "prompt": question_text(op)[:600],
+                "options": ["this cycle", "this repository", "deny"],
                 "recommended": None, "blocks": [f"grant:{grant.id}"]}
     if op.get("kind") == "reduced_guarantee_consent":
         policy = op.get("scope_policy")
@@ -1012,7 +1054,7 @@ class PermissionRequest:
         op = self.grant.operation or {}
         return {
             "grant": self.grant.id, "resource": self.grant.resource,
-            **({"kind": op["kind"]} if op.get("kind") == "reduced_guarantee_consent" else {}),
+            **({"kind": op["kind"]} if op.get("kind") in SCOPE_POLICY_KINDS else {}),
             "executor": self.scope.executor, "platform": self.scope.platform,
             "effective_scope": self.scope.effective, "risks": self.scope.risks,
             "temporary_offered": self.scope.isolated_per_dispatch,
@@ -1177,7 +1219,10 @@ class ConsentBroker:
                         "is stored for this answer; it applies in this run only if a stage is "
                         "refused exactly this operation.")
             else:
-                scope = grant.scope_for(executor, self.platform)
+                # The runtime, not the routed executor, acts on a setup decision (#589).
+                runtime_owned = (grant.operation or {}).get("kind") == WORKTREE_SETUP_KIND
+                scope = grant.scope_for(RUNTIME_EXECUTOR if runtime_owned else executor,
+                                        self.platform)
                 if scope is None:
                     note = f"{grant_id}: resume grant cannot apply; no scope for {executor}/{self.platform}"
                 else:
@@ -1245,6 +1290,9 @@ class ConsentBroker:
                 grant = grant_for(record, platform, role)
                 if grant.id != grant_id or grant.operation != pattern:
                     continue
+            elif isinstance(pattern, dict) and pattern.get("kind") == WORKTREE_SETUP_KIND:
+                from worktree_setup import grant_from_operation
+                grant = grant_from_operation(pattern, platform)
             else:
                 grant = from_entry(entry)
             if grant is None or grant.id != grant_id:
@@ -1405,6 +1453,9 @@ class ConsentBroker:
         """Revalidate effective decisions immediately before each dispatch."""
         granted, denied = set(), set()
         for grant in self.registry.values():
+            if (grant.operation or {}).get("kind") == WORKTREE_SETUP_KIND:
+                # Never handed to an executor: the runtime asks it where it acts (#589).
+                continue
             if not credential_role_allowed(grant.operation, role):
                 continue
             if not evidence_scope_allowed(grant.operation, self.repo_id, role):
@@ -1450,16 +1501,18 @@ class ConsentBroker:
         evidence_repo = (grant.operation or {}).get("evidence_repo")
         if evidence_repo and evidence_repo != self.repo_id:
             return None, None
-        if (grant.operation or {}).get("kind") == "reduced_guarantee_consent":
+        if (grant.operation or {}).get("kind") in SCOPE_POLICY_KINDS:
             operation = grant.operation or {}
             allow_global = (allow_global
                             and operation.get("scope_policy") == "cycle_repository_global")
         key = grant.fingerprint(scope)
         if grant.id in self.answers and key not in self._consumed_answers:
             answer = self.answers[grant.id]
-            if ((grant.operation or {}).get("kind") == "reduced_guarantee_consent"
+            if ((grant.operation or {}).get("kind") in SCOPE_POLICY_KINDS
                     and answer == ALLOW_GLOBAL and not allow_global):
-                self.notes.append(f"{grant.id}={answer} does not reach this reduced-guarantee scope")
+                self.notes.append(f"{grant.id}={answer} does not reach this "
+                                  + ("reduced-guarantee" if (grant.operation or {}).get("kind")
+                                     == REDUCED_GUARANTEE_KIND else "worktree setup") + " scope")
                 return None, None
             # The answer persists only for the scope its question showed; every
             # other registered scope receives it for this run alone.
@@ -1521,13 +1574,11 @@ class ConsentBroker:
 
     def apply_answer(self, grant: SensitiveGrant, scope: GrantScope, answer: str,
                      *, persist: bool = True) -> str:
-        if (grant.operation or {}).get("kind") == "reduced_guarantee_consent":
-            policy = (grant.operation or {}).get("scope_policy")
-            allowed = {"cycle": {ALLOW_CYCLE, DENY},
-                       "cycle_repository": {ALLOW_CYCLE, ALLOW_PERSISTENT, DENY},
-                       "cycle_repository_global": {ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY}}
-            if answer not in (allowed.get(policy, {DENY}) if isinstance(policy, str) else {DENY}):
-                raise GrantError(f"{grant.id}: {answer!r} exceeds the reduced-guarantee consent scope")
+        if (grant.operation or {}).get("kind") in SCOPE_POLICY_KINDS:
+            if answer not in answer_choices(grant.operation):
+                named = ("reduced-guarantee" if (grant.operation or {}).get("kind")
+                         == REDUCED_GUARANTEE_KIND else "worktree setup")
+                raise GrantError(f"{grant.id}: {answer!r} exceeds the {named} consent scope")
         if (grant.operation or {}).get("sensitive", {}).get("cycle_only") and answer not in {ALLOW_CYCLE, DENY}:
             raise GrantError("this sensitive operation supports this cycle or deny only")
         if compose_timeout(grant.operation) and answer not in {ALLOW_CYCLE, DENY}:

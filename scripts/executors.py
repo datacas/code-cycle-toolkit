@@ -3005,9 +3005,47 @@ def _remove_workspace(path: str) -> str | None:
     return None
 
 
+def _worktree_setup_refusal(target, report: dict) -> DispatchResult | None:
+    """The result of a stage whose runtime worktree setup (#589) did not complete.
+
+    The agent is never started on a half-prepared checkout: a failed step and
+    an unanswered consent both stop here, naming the step, never file contents.
+    """
+    status = report.get("status")
+    if status not in {"failed", "consent_required"}:
+        return None
+    from worktree_setup import public_report
+    return DispatchResult(
+        DispatchOutcome.FAILED, target.executor, target,
+        detail=failure_excerpt(str(report.get("detail") or "worktree setup did not complete"), 600),
+        # A recorded attempt code is a closed set: this is a precondition the
+        # runtime could not establish. The artefact says which one, and a
+        # pending consent stops the cycle as `permission_required`.
+        error_code="precondition",
+        start_state="not_started", lifecycle_state="failed", process_exited=True,
+        artifacts={"worktree_setup": public_report(report)},
+    )
+
+
+def _run_worktree_setup(setup, path, *, clone: bool) -> dict:
+    """Run the injected setup; any defect in it is a failed setup, not a crash."""
+    try:
+        report = setup(path, clone=clone)
+    except Exception as exc:  # the stage must not start on an unknown state
+        return {"status": "failed", "detail": f"worktree setup failed: {_precheck_cause(exc)}"}
+    return report if isinstance(report, dict) else {"status": "skipped"}
+
+
+def _with_worktree_setup(result: DispatchResult, report: dict | None) -> DispatchResult:
+    if not report or report.get("status") != "ok":
+        return result
+    from worktree_setup import public_report
+    return replace(result, artifacts={**result.artifacts, "worktree_setup": public_report(report)})
+
+
 def _isolated_review_dispatch(adapter, target, task, *, cwd, dispatch_call,
                               read_only_mode: str = "detected",
-                              command_policy: bool = False):
+                              command_policy: bool = False, setup=None):
     """Run a reviewer in an independent detached clone and verify its source checkout.
 
     `read_only_mode` is what the clone adds to the executor's own guarantee:
@@ -3066,6 +3104,28 @@ def _isolated_review_dispatch(adapter, target, task, *, cwd, dispatch_call,
             })
         return blocked
 
+    # The runtime prepares the clone before the reviewer starts (#589). What
+    # it leaves behind is the clone's baseline, never a reviewer's change.
+    setup_report = None
+    setup_notice = ""
+    baseline_status = ""
+    if setup is not None:
+        setup_report = _run_worktree_setup(setup, worktree, clone=True)
+        refused = _worktree_setup_refusal(target, setup_report)
+        if refused is not None:
+            left = _remove_workspace(worktree)
+            if left:
+                refused = replace(refused, detail=refused.detail
+                                  + f"; cleanup failed, left on disk: {left}")
+            return refused
+        from worktree_setup import notice as _setup_notice
+        setup_notice = _setup_notice(setup_report)
+        try:
+            baseline_status = _git_output(
+                worktree, "status", "--porcelain", "--untracked-files=all")
+        except Exception:
+            baseline_status = ""
+
     access = (
         "Your commands are limited to this stage's table: reading, running the "
         "configured verification inside this clone, and publishing the comment "
@@ -3082,6 +3142,8 @@ def _isolated_review_dispatch(adapter, target, task, *, cwd, dispatch_call,
         "review it is judging. Any change to the implementer's branch or "
         "working tree fails this stage."
     )
+    if setup_notice:
+        prompt += "\n\n" + setup_notice
     result = None
     workspace_changed = False
     source_error = "the implementer branch, HEAD, working tree, or configured remote refs changed during review"
@@ -3115,7 +3177,8 @@ def _isolated_review_dispatch(adapter, target, task, *, cwd, dispatch_call,
             workspace_status = _git_output(
                 worktree, "status", "--porcelain", "--untracked-files=all",
             )
-            workspace_changed = workspace_head != review_head or bool(workspace_status)
+            workspace_changed = (workspace_head != review_head
+                                 or workspace_status != baseline_status)
         except Exception:
             workspace_changed = True
     finally:
@@ -3124,7 +3187,7 @@ def _isolated_review_dispatch(adapter, target, task, *, cwd, dispatch_call,
     warnings = []
     if workspace_changed:
         warnings.append("the reviewer changed its disposable workspace; those edits were discarded")
-    artifacts = dict(result.artifacts)
+    artifacts = dict(_with_worktree_setup(result, setup_report).artifacts)
     # Origin's cycle/base/protected refs are checked by the outer ref audit.
     # Other remotes, tags and unrelated branches are observations, not guards.
     for remote, endpoint, ref in sorted(before_observed.keys() | after_observed.keys()):
@@ -4038,6 +4101,13 @@ def dispatch(
     sandbox_grants = tuple(kw.pop("sandbox_grants", ()) or ())
     command_policy = kw.pop("command_policy", None)
     ref_auditor = kw.pop("publication_auditor", None)
+    # The runtime's worktree setup (#589): run here, before the agent starts,
+    # in the checkout the stage really uses. Only a native CLI is started in a
+    # checkout this layer knows; an Orca worker runs where Orca puts it.
+    worktree_setup = kw.pop("worktree_setup", None)
+    if not isinstance(adapter, NativeAdapter):
+        worktree_setup = None
+    setup_in_clone = isinstance(kw.get("workspace"), DisposableWorkspace)
     if command_policy is not None and not isinstance(command_policy, StagePolicy):
         raise ExecutorError("a command policy must be a StagePolicy")
     writer = bool(kw.get("writes", False)) and (command_policy is None or command_policy.role in sp.WRITING_ROLES)
@@ -4278,7 +4348,7 @@ def dispatch(
                 dispatch_call=lambda prompt, isolated_cwd: invoke_adapter(
                     prompt, cwd=isolated_cwd, writes=False,
                 ),
-                command_policy=active_policy is not None,
+                command_policy=active_policy is not None, setup=worktree_setup,
             )
         if (workspace_policy is WorkspacePolicy.READ_ONLY and target.executor == "codex"
                 and active_policy is not None and active_policy.role in sp.REVIEW_ROLES):
@@ -4334,9 +4404,20 @@ def dispatch(
                 dispatch_call=lambda prompt, isolated_cwd: invoke_adapter(
                     prompt, cwd=isolated_cwd, writes=False, review_clone=isolated_cwd,
                 ),
-                read_only_mode="enforced", command_policy=True,
+                read_only_mode="enforced", command_policy=True, setup=worktree_setup,
             )
-        result = invoke_adapter(review_task)
+        setup_report = None
+        if worktree_setup is not None:
+            setup_report = _run_worktree_setup(
+                worktree_setup, kw.get("cwd"), clone=setup_in_clone)
+            refused = _worktree_setup_refusal(target, setup_report)
+            if refused is not None:
+                return refused
+            from worktree_setup import notice as setup_notice
+            told = setup_notice(setup_report)
+            if told:
+                review_task += "\n\n" + told
+        result = _with_worktree_setup(invoke_adapter(review_task), setup_report)
         if not adapter.completes_work and result.outcome is DispatchOutcome.SUCCEEDED:
             result = replace(result, asynchronous=True)
         if workspace_policy is WorkspacePolicy.READ_ONLY and adapter.enforces_read_only:

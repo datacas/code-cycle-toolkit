@@ -2958,8 +2958,61 @@ def _names_git_option(word: str, option: str) -> bool:
     return name.startswith("--") and len(name) > 2 and option.startswith(name)
 
 
+def _setup_copied_paths(cwd: str | None) -> tuple[str, ...]:
+    """The files the worktree setup copied here, as `publication.setup_copied_paths` reads them.
+
+    Repeated here because the hook runs as a single copied script, with no
+    other runtime module beside it. A test keeps both readers in agreement.
+    """
+    root = Path(cwd) if cwd else Path.cwd()
+    try:
+        entry = root / ".git"
+        if entry.is_file():
+            text = entry.read_text(encoding="utf-8").strip()
+            if not text.startswith("gitdir:"):
+                return ()
+            entry = Path(text.partition(":")[2].strip())
+            if not entry.is_absolute():
+                entry = root / entry
+        payload = json.loads((entry / "code-cycle-worktree-setup.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    copied = payload.get("copied") if isinstance(payload, dict) else None
+    paths = [item.get("path") for item in copied if isinstance(item, dict)] if isinstance(
+        copied, list) else []
+    return tuple(dict.fromkeys(
+        path for path in paths
+        if isinstance(path, str) and path and not path.startswith("/")
+        and ".." not in path.split("/")))
+
+
+def _refuse_setup_files(cwd: str | None, run) -> None:
+    """Refuse a push whose unpublished commits hold a file the worktree setup copied (#589).
+
+    The same check `publication.py` makes, for a direct `git push`. It names
+    the file and never reads it. Nothing is checked when the setup copied
+    nothing into this checkout.
+    """
+    for copied in _setup_copied_paths(cwd):
+        try:
+            # A literal pathspec: a copied file may start with `-` or `:`.
+            result = run(["git", "rev-list", "HEAD", "--not", "--remotes=origin", "--",
+                          f":(literal){copied}"],
+                         cwd=cwd, capture_output=True, text=True, timeout=30,
+                         stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise PolicyError("could not check the branch's commits for worktree setup files "
+                              f"({type(error).__name__})") from error
+        if result.returncode or result.stdout.strip():
+            commit = result.stdout.split()[0][:12] if result.stdout.strip() else "unknown"
+            raise PolicyError(
+                f"commit {commit} contains {copied}, a file the worktree setup copied; it is "
+                "never pushed. Remove it from the branch's commits before publishing")
+
+
 def _check_push(args: list[str], policy: StagePolicy, *, cwd: str | None, run,
                 consent: bool = False) -> None:
+    _refuse_setup_files(cwd, run)
     if consent:
         # The rebuilt command has lost its runner, variables and global
         # options, so never classify it as the consent-free working-branch push.

@@ -743,6 +743,8 @@ head, without waiting for it and without letting it replace the local check; see
 
 Stages that only verify or start services write their artefacts to a **disposable workspace**, never to the source tree. Reviews are read-only. See [Role workspace policy](role-workspace-policy.md).
 
+A disposable clone holds tracked files only. When a check needs an ignored file, such as the `.env` a Compose `env_file` names, declare it in [`code_cycle.worktree.setup`](configuration.md#worktree-setup): the runtime prepares each review, rereview and verify clone before the agent starts, so the configured test can start there. The setup changes nothing about the result: a test that fails still fails the check. When the executor's own deny rule hides the file, the check stays `not_verified` with that cause.
+
 `cc-run` starts services in dependency order and reports each one's process, PID, port, URL, and stop command. It never picks another port silently and never kills a process it didn't start.
 
 ## CI reporting

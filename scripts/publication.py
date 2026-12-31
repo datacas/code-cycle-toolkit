@@ -62,6 +62,49 @@ def github_url(url: str, repo: str) -> bool:
     return match is not None and match[1].casefold() == repo.casefold()
 
 
+#: Written by `worktree_setup.py` in the checkout's own Git directory (#589).
+SETUP_MARKER = "code-cycle-worktree-setup.json"
+
+
+def setup_copied_paths(cwd: str | None) -> tuple[str, ...]:
+    """The files the runtime's worktree setup copied into this checkout.
+
+    Read without Git, so this guard adds no command when there is nothing to
+    guard: `.git` is the Git directory of a clone, or a file naming the one of
+    a linked worktree.
+    """
+    root = Path(cwd) if cwd else Path.cwd()
+    try:
+        entry = root / ".git"
+        if entry.is_file():
+            text = entry.read_text(encoding="utf-8").strip()
+            if not text.startswith("gitdir:"):
+                return ()
+            entry = Path(text.partition(":")[2].strip())
+            if not entry.is_absolute():
+                entry = root / entry
+        payload = json.loads((entry / SETUP_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    copied = payload.get("copied") if isinstance(payload, dict) else None
+    paths = [item.get("path") for item in copied if isinstance(item, dict)] if isinstance(
+        copied, list) else []
+    return tuple(dict.fromkeys(
+        path for path in paths
+        if isinstance(path, str) and path and not path.startswith("/")
+        and ".." not in path.split("/")))
+
+
+def literal_pathspec(path: str) -> str:
+    """`path` as a pathspec Git reads literally, whatever it starts with.
+
+    A copied file may be named `-local.env` or `:local.env`: after `--` a
+    leading `-` is no option, and the `literal` magic keeps a leading `:` and
+    any glob character from being read as pathspec syntax.
+    """
+    return f":(literal){path}"
+
+
 def is_publication_branch(branch: str, base: str | None) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch)
                 and ".." not in branch and not branch.startswith("refs/")
@@ -119,6 +162,18 @@ def transport(action: str, repo: str, base: str, *, cwd: str | None = None,
         if not SHA.fullmatch(head):
             raise ValueError("publication requires a full commit SHA")
         evidence.update(head_sha=head, branch=branch, transport="https")
+        # A file the runtime's worktree setup copied (#589) never leaves this
+        # checkout, even after a forced `git add`: every commit origin does not
+        # hold yet is checked, and a match names the file, never its contents.
+        for copied in setup_copied_paths(cwd):
+            touching = command(["git", "rev-list", head, "--not", "--remotes=origin",
+                                "--", literal_pathspec(copied)]).stdout.split()
+            if touching:
+                evidence["setup_file"] = copied
+                raise ValueError(
+                    f"commit {touching[0][:12]} contains {copied}, a file the worktree setup "
+                    "copied; publication stopped. Remove it from the branch's commits "
+                    "before publishing")
         credential = ["git", "-c", "credential.helper=", "-c",
                       "credential.helper=!gh auth git-credential", "-c", "core.askPass=",
                       "-c", f"remote.code-cycle-publication.url={https}",

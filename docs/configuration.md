@@ -112,6 +112,8 @@ All keys live under `code_cycle`. `run_cycle.py` **refuses any key not in this t
 | `repository.selector` | `owner/name` or `workspace/repo` | inferred from `origin` (skills); **required** by `cc-stats` and by `run_cycle.py` without `--repo` | bootstrap, `run_cycle.py`, `cc-stats` |
 | `repository.default_branch` | branch name | remote default (`origin/HEAD`) | bootstrap, `run_cycle.py` diff signals |
 | `worktree_dir` | non-empty relative path within the repository | `.worktree` | orchestrator skills and `run_cycle.py` stage prompts |
+| `worktree.setup` | ordered list of steps, each a `copy` or a `run`; see [Worktree setup](#worktree-setup) | unset: a missing Compose `env_file` with a tracked template is proposed once | `run_cycle.py` (`scripts/worktree_setup.py`). A runtime older than #589 rejects this key as unknown |
+| `worktree.review_clone_local_files` | boolean | `false`: a local file never reaches a review, rereview or verify clone | same as `worktree.setup`; effective only as the base branch declares it |
 | `verification.cache_ttl` | duration, e.g. `7d` | `7d` | `cc-provider-bootstrap` |
 | `verification.recheck_on_failure` | boolean | — | **not read**: a live provider failure always forces a recheck |
 | `profiles.<name>.primary` | target string | `DEFAULT_PROFILES` | `run_cycle.py`, `cc-orchestrator` |
@@ -164,6 +166,126 @@ Implementation workflows use a task-specific linked worktree by default.
 `workspace=current` is a per-invocation opt-out for the current checkout; it is
 not persisted in repository configuration. An active linked worktree is reused
 only when its branch contains the exact, delimited work-item identifier or its existing change request links the same work item.
+
+### Worktree setup
+
+A task worktree and a disposable review or verification clone hold tracked
+files only. A project that needs an ignored file, such as `.env`, declares how
+to prepare such a checkout:
+
+```yaml
+code_cycle:
+  worktree:
+    setup:
+      - copy: .env.example        # a tracked template of the checkout itself
+        to: .env
+      - copy: config/local.json   # a file of your own checkout
+        source: local
+      - run: npm ci
+        stages: [implement, resolve]
+        timeout_seconds: 900
+```
+
+The runtime runs the steps in order, once per created worktree or clone, before
+the agent starts. The agent never runs them. They apply to `implement`,
+`resolve`, `review`, `rereview` and `verify`; `stages` narrows one step. A
+checkout you chose with `--workspace current` is yours and is not set up. Orca
+workers are not set up either: they run where Orca places them.
+
+| Step key | Values | Default |
+|---|---|---|
+| `copy` | repository-relative path of the file to read | — |
+| `to` | repository-relative destination | required for a template; the same path for a local file |
+| `source` | `template`: a file tracked in the checkout being set up. `local`: a file of the main checkout, the one `git worktree list` shows first | `template` |
+| `run` | one command on a single line. It is split into arguments and run without a shell, in the checkout's root. On Windows the command line is passed as written, so a path keeps its backslashes | — |
+| `timeout_seconds` | whole seconds, 1 to 3600, for a `run` step | `600` |
+| `stages` | non-empty list of `implement`, `resolve`, `review`, `rereview`, `verify` | all five; `implement` and `resolve` for a local file without the opt-in below |
+
+A path that is absolute, leaves the repository, crosses a symbolic link or
+names `.git` is refused. An unknown key or stage stops `run_cycle.py` before
+any stage is dispatched. `--dry-run` shows every step and its stages in the
+[execution plan](execution-plan.md).
+
+**Copies never overwrite and never reach a commit.**
+
+- An existing destination is kept as it is, whoever created it.
+- A destination Git already ignores is copied with no further change.
+- A destination Git does not ignore is added to the clone's own
+  `.git/info/exclude`. A linked worktree shares that file with your main
+  checkout, so there the step is refused with its cause; add the destination to
+  `.gitignore`.
+- A destination that is a tracked file is refused.
+- A copied file is ignored, so it is no stage change and `git add -A` does not
+  stage it. If it is staged with `git add -f` and committed, the push is
+  refused: `publication.py` and the stage's `git push` check every commit
+  `origin` does not hold yet, and stop naming the file and the commit, never the
+  contents.
+
+**Local files and review clones.** A `source: local` file can hold secrets. It
+reaches `implement` and `resolve` worktrees only. To send it to review, rereview
+and verify clones too, opt in:
+
+```yaml
+code_cycle:
+  worktree:
+    review_clone_local_files: true
+    setup:
+      - copy: .env
+        source: local
+```
+
+The code under review runs in that clone and can read the file, so opt in only
+for files a reviewed branch may see. The opt-in and its local-file steps take
+effect only as the base branch declares them. The runtime reads that
+declaration from Git (`origin/HEAD`, then `main` or `master`), never from the
+working tree. `repository.default_branch` does not name that branch here: the
+configuration the cycle loaded can be the reviewed branch's own, which could
+name itself. When the base is called something else and `origin/HEAD` is not
+set, nothing is trusted and you are asked; `git remote set-head origin --auto`
+sets it. When the branch under review adds the opt-in or changes the file list,
+or the base cannot be identified, no local file is copied until you consent to
+that exact list, for the cycle or for the repository. A changed list asks
+again. Base-branch trust for the other configuration keys is tracked in
+#666.
+
+A path that starts with `:` is refused when the configuration is read, because
+Git reads a leading colon as pathspec syntax and could not check that file.
+
+**Commands ask first.** A `run` step runs with your privileges, outside the
+stage sandbox. It runs only after a consent bound to its exact text; a changed
+command asks again. The decision for `implement` and `resolve` worktrees is
+separate from the one for review clones, where the command can run code of the
+branch under review. Deny skips the step and the stage continues. Files a
+command creates are not managed by the setup: make sure Git ignores them.
+
+**Without `worktree.setup`.** The runtime reads the Compose files at the root
+(`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`) and
+those the configured test and verify commands name with `-f`. When a required
+`env_file` is missing and a tracked template exists beside it (`.example`,
+`.sample`, `.dist`, `.template` or `.defaults`), it proposes the copy in one
+question. A repository answer, allow or deny, is reused in later cycles.
+Declaring `setup`, even as an empty list, turns the proposal off.
+
+**Consent.** Every setup question offers this cycle, this repository or deny,
+never forever. Without a terminal the cycle stops with `permission_required`
+before the stage starts and lists the question; answer it with
+`--grant <id>=cycle|persistent|deny` on the next run. Stored answers appear in
+the consent store and can be revoked like any other
+([Host permissions](host-permissions.md#worktree-setup-decisions)).
+
+**Failures.** A step that fails stops the stage before the agent starts. The
+dispatch is recorded as not started with error code `precondition`, and its
+`worktree_setup` evidence names the step, its exit code and its output. The output is
+redacted: known credential shapes and every value of a copied local file are
+removed. File contents never appear in evidence, prompts or logs.
+
+**Executor deny rules.** The setup can create a file the agent still cannot
+read. When Claude's own settings deny it (`permissions.deny` with `Read(...)`,
+or `sandbox.filesystem.denyRead`, such as `**/.env*`), the stage is told the
+rule and the settings file that holds it, and a check that needs the file stays
+`not_verified` with that cause. No sandbox grant is offered, because none can
+lift an executor rule: change the rule in the executor's settings. Detection
+covers files the setup handles; general deny-rule detection is tracked in #675.
 
 ### Provider health cache
 
