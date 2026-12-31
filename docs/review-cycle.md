@@ -475,6 +475,10 @@ are local to one response. The runtime accepts any unique, nonblank, single-line
 string, including `REV-T1` and `REV-TMP-1`, and assigns canonical IDs before
 publication. It rebuilds the blocking list from the canonical findings and
 their approval flags. Verified findings and `matches_id` refer to prior IDs.
+A new candidate's temporary ID may therefore equal a prior ID: a rereview that
+verifies `REV-001` can also report a new `REV-001`, which gets its own canonical
+ID. A rereview that reports the same finding, matched by title and path, as both
+verified and new is refused with the finding named.
 
 An invalid finding stops publication with `BLOCKED` and
 `publication_unverified`. The diagnostic names the finding and field, using

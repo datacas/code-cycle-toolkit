@@ -482,6 +482,61 @@ class RuntimeReviewPublicationTests(RunCycleTestCase):
                 self.assertEqual([("REV-001", blocks)], [(f.id, f.blocks_approval) for f in recovered.findings])
                 self.assertEqual(int(blocks), report.stage_details[0].findings["findings_blocking"])
 
+    PRIOR = (dict(id="REV-001", title="First finding", path="src/first.py",
+                  description="Evidence", severity="medium", status="open", blocks_approval=True),
+             dict(id="REV-002", title="Second finding", path="src/second.py",
+                  description="Evidence", severity="low", status="open", blocks_approval=True))
+
+    def review_then_rereview(self, new):
+        """Publish two findings, then rereview them as still open plus `new`."""
+        remote = self.Remote()
+        fields = dict(change_request_id=REQUEST, head_sha=remote.head, reviewed_head_sha=remote.head)
+        options = dict(change_request_id=REQUEST, history_remote=remote, trusted_authors=("reviewer",))
+
+        def stage(role, **values):
+            reviewer = Scripted("claude", reviews=[block("CHANGES_REQUESTED", **fields, **values)])
+            return self.run_cycle(Scripted("codex", resolutions=[block("BLOCKED")]), reviewer,
+                                  start_from=role, **options)
+
+        stage("review", findings=list(self.PRIOR), blocking_findings=["REV-001", "REV-002"])
+        self.assertEqual(1, len(remote.items))
+        report = stage("rereview", new_findings=[new],
+                       verified_findings=[dict(item, status="still_open") for item in self.PRIOR],
+                       blocking_findings=["REV-001", "REV-002", new["id"]])
+        return remote, report
+
+    def test_637_rereview_publishes_prior_and_new_findings_with_stable_ids(self):
+        for local_id in ("REV-003", "REV-TMP-1", "REV-001"):
+            with self.subTest(local_id=local_id):
+                new = dict(id=local_id, title="Third finding", path="src/third.py",
+                           description="Evidence", severity="medium", status="open",
+                           blocks_approval=True)
+                remote, report = self.review_then_rereview(new)
+
+                self.assertEqual("CHANGES_REQUESTED", report.verdict, report.stopped_because)
+                self.assertEqual(2, len(remote.items), report.stopped_because)
+                receipt, = rc.stage_evidence(remote.items[1].body)
+                self.assertEqual(["REV-001", "REV-002", "REV-003"],
+                                 sorted(item["id"] for item in receipt["finding_outcomes"]))
+                recovered = rc.recover_comment_history(remote.items, trusted_authors=("reviewer",))
+                self.assertEqual(
+                    [("REV-001", "First finding", "open"), ("REV-002", "Second finding", "open"),
+                     ("REV-003", "Third finding", "open")],
+                    sorted((f.id, f.title, f.status) for f in recovered.findings))
+
+    def test_637_the_same_finding_as_verified_and_new_is_refused_and_kept(self):
+        remote, report = self.review_then_rereview(dict(self.PRIOR[0]))
+
+        self.assertEqual("BLOCKED", report.status)
+        self.assertEqual("publication_unverified", report.stop_reason)
+        self.assertEqual(1, len(remote.items))
+        self.assertIn("duplicate id 'REV-001'", report.explain())
+        path = required(rc.save_decisions(report, self.home / "decisions"))
+        rejected = json.loads(path.read_text(encoding="utf-8"))["rejected_review"]
+        self.assertEqual(["REV-001"], [item["id"] for item in rejected["new_findings"]])
+        self.assertEqual(["REV-001", "REV-002"],
+                         [item["id"] for item in rejected["verified_findings"]])
+
     def test_rejected_review_preserves_original_findings_in_decisions_record(self):
         finding = dict(id="REV-TMP-1", title="A finding", path="src/code.py",
                        description="Evidence", severity="medium", status="open", blocks_approval=True)
