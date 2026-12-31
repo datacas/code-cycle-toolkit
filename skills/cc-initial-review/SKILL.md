@@ -280,8 +280,10 @@ Never emit it in both places.
 When the runtime explicitly declares runtime-owned review publication, return
 the complete structured result in the response. Include the title, path,
 description, severity and blocking status of each candidate, using unique
-temporary IDs in the result. If it matches a prior finding, include
-`matches_id` for the canonical ID. The runtime assigns canonical IDs,
+temporary IDs matching `REV-[0-9]{3,}` (for example `REV-001`) in the result.
+Use those IDs in `blocking_findings` for blocking candidates. If a candidate
+matches a prior finding, include `matches_id` for the canonical ID.
+The runtime assigns canonical IDs,
 validates the final review and publishes its own receipt. On an incomplete
 dispatch return the stop reason without publishing a review or receipt.
 
