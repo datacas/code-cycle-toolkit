@@ -292,7 +292,9 @@ head, trusted receipt and required verification still govern approval.
 
 An essential refusal stops the stage with `permission_required` and names the
 operation. Missing or conflicting findings, a pending required check or an
-unknown operation prevent recovery. See the [review evidence rules](role-workspace-policy.md#review-refusals-577)
+unknown operation prevent recovery. An ID repeated within `verified_findings`
+or within `new_findings` is conflicting; a new finding's temporary ID that
+repeats a verified prior ID is not. See the [review evidence rules](role-workspace-policy.md#review-refusals-577)
 and [permission decisions](host-permissions.md#review-refusals-577).
 
 ### Rejected review receipts on resume

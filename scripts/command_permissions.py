@@ -842,7 +842,10 @@ def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, 
     if any(key not in payload for key in keys):
         return "the review is missing a finding list"
     findings = [item for key in keys for item in payload[key]]
-    if (len({item["id"] for item in findings}) != len(findings)
+    # New candidates carry response-local IDs, already unique among themselves,
+    # that may repeat a prior one; publication assigns their canonical ID (#677).
+    verified = payload["verified_findings"] if role == "rereview" else []
+    if (len({item["id"] for item in verified}) != len(verified)
             or any(not isinstance(item.get("blocks_approval"), bool) for item in findings)):
         return "the review has ambiguous findings"
     tests = payload.get("tests", {})
