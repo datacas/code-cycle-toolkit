@@ -197,7 +197,7 @@ workers are not set up either: they run where Orca places them.
 | `copy` | repository-relative path of the file to read | — |
 | `to` | repository-relative destination | required for a template; the same path for a local file |
 | `source` | `template`: a file tracked in the checkout being set up. `local`: a file of the main checkout, the one `git worktree list` shows first | `template` |
-| `run` | one command on a single line. It is split into arguments and run without a shell, in the checkout's root | — |
+| `run` | one command on a single line. It is split into arguments and run without a shell, in the checkout's root. On Windows the command line is passed as written, so a path keeps its backslashes | — |
 | `timeout_seconds` | whole seconds, 1 to 3600, for a `run` step | `600` |
 | `stages` | non-empty list of `implement`, `resolve`, `review`, `rereview`, `verify` | all five; `implement` and `resolve` for a local file without the opt-in below |
 

@@ -692,6 +692,27 @@ class CommandTests(SetupTestCase):
         runtime.run(str(clone), role="resolve", clone=True, consent=granted)
         self.assertEqual("x", (clone / "ran.log").read_text(encoding="utf-8"))
 
+    def test_a_windows_command_keeps_its_backslashes(self) -> None:
+        command = r'C:\tools\python.exe "C:\Temp dir\step.py" --flag'
+        self.assertEqual(command, ws.command_arguments(command, windows=True))
+        self.assertEqual([r"C:\tools\python.exe", r"C:\Temp dir\step.py", "--flag"],
+                         ws.command_words(command, windows=True))
+        self.assertEqual(["python3", "a b.py"], ws.command_arguments("python3 'a b.py'",
+                                                                     windows=False))
+        with self.assertRaises(ValueError):
+            ws.command_words('python "unterminated', windows=True)
+        seen = []
+
+        def run(arguments, **options):
+            seen.append(arguments)
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+
+        runtime = self.runtime(config_of([]))
+        runtime.run_command = run
+        step = ws.Step("run", ws.STAGES, command="python3 step.py", timeout=5)
+        self.assertIsNone(runtime._command(self.base, step, {}, []))
+        self.assertEqual([ws.command_arguments("python3 step.py")], seen)
+
     def test_a_changed_command_and_a_review_clone_ask_again(self) -> None:
         first = ws.grant_for("command", "worktree", {"command": "npm ci"}, "linux")
         changed = ws.grant_for("command", "worktree", {"command": "npm ci --force"}, "linux")

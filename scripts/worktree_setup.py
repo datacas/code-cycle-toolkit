@@ -128,6 +128,30 @@ class Setup:
 
 # -- configuration ------------------------------------------------------------
 
+def command_words(command: str, windows: bool | None = None) -> list[str]:
+    """The words of a `run` command, for validation and inspection.
+
+    POSIX splitting reads a backslash as an escape, which turns
+    `C:\\tools\\python.exe` into `C:toolspython.exe`. On Windows the words keep
+    their backslashes and lose only the quotes around a whole word.
+    """
+    if os.name == "nt" if windows is None else windows:
+        return [word[1:-1] if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'" else word
+                for word in shlex.split(command, posix=False)]
+    return shlex.split(command)
+
+
+def command_arguments(command: str, windows: bool | None = None) -> str | list[str]:
+    """What a `run` command hands to the process launcher, never a shell.
+
+    Windows receives the command line as written, because the operating system
+    splits it by its own rules; elsewhere the command is split into arguments.
+    """
+    if os.name == "nt" if windows is None else windows:
+        return command
+    return shlex.split(command)
+
+
 def _relative_path(value: Any, where: str) -> str:
     """A repository-relative path that cannot leave the checkout or enter `.git`."""
     if not isinstance(value, str) or not value.strip():
@@ -220,7 +244,7 @@ def parse(config: dict[str, Any] | None) -> Setup:
                 or any(ord(character) < 32 or ord(character) == 127 for character in command)):
             raise SetupError(f"{where}.run must be one non-empty command on a single line")
         try:
-            if not shlex.split(command):
+            if not command_words(command):
                 raise ValueError("no program")
         except ValueError as error:
             raise SetupError(f"{where}.run cannot be split into arguments: {error}") from error
@@ -559,7 +583,7 @@ def _compose_files(root: Path, commands: tuple[str, ...]) -> list[Path]:
     names: list[str] = list(COMPOSE_NAMES)
     for command in commands:
         try:
-            words = shlex.split(command)
+            words = command_words(command)
         except ValueError:
             continue
         if "compose" not in words and "docker-compose" not in words:
@@ -850,7 +874,7 @@ class Runtime:
         values = _file_values(local_files)
         try:
             completed = self.run_command(
-                shlex.split(str(step.command)), cwd=str(root), capture_output=True, text=True,
+                command_arguments(str(step.command)), cwd=str(root), capture_output=True, text=True,
                 timeout=step.timeout, stdin=subprocess.DEVNULL)
             code, output = completed.returncode, (completed.stdout or "") + (completed.stderr or "")
         except subprocess.TimeoutExpired:
