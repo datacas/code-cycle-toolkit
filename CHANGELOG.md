@@ -5,8 +5,74 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Highlights
+
+- Native cycles run from an inspectable execution plan, and a resume continues
+  from the evidence it already has.
+- An operation outside a stage's command table asks for consent instead of
+  ending the cycle, and the answer can be remembered.
+- A quota stop hands the same worktree to the fallback executor.
+- The runtime prepares the worktrees and clones it creates, including files such
+  as `.env` that Git ignores.
+
+### Upgrading
+
+- Update the installed skills and the runtime together. An older runtime rejects
+  the configuration keys added here.
+- Declare `code_cycle.allowed_commands.test` or `allowed_commands.verify`.
+  Without them no verification command is authorized in advance.
+- On Linux and WSL2 install `bubblewrap` and `socat`; Claude stages that verify
+  or publish need them for Claude Code's sandbox.
+- A GitHub work item needs one `## Acceptance criteria` section with a flat list
+  before implementation starts (#290).
+- The telemetry database is migrated in place to schema 29. Back it up first if
+  you may need to return to 0.6.1.
+
 ### Added
 
+- **Worktree and clone setup (#589).** `code_cycle.worktree.setup` declares
+  ordered `copy` and `run` steps that the runtime applies once to every worktree
+  or clone it creates, before the agent starts. A copy never overwrites a file,
+  and a copied file that reaches a commit stops the push. A local file reaches
+  review clones only with `review_clone_local_files: true` on the base branch or
+  consent for the exact list. Commands need consent and run outside the stage
+  sandbox. Without configuration, a missing Compose `env_file` with a tracked
+  template produces one question. An executor's own deny rule still applies: if
+  it hides the file, the stage names the rule. See `docs/configuration.md`.
+- **Execution profiles and plans (#327, #328, #329, #330).**
+  `--execution-profile prototype|standard|full|hotfix|custom`, `--objective` and
+  `--stage` select how deep a cycle goes, and `--dry-run [--json]` prints the
+  plan without running anything. An override never removes an obligation.
+  Supervised Orca cycles share the same plan.
+- **Verification plans (#290).** Required checks are frozen with their identity,
+  linked to the acceptance criteria and recorded per commit. A failed, missing or
+  stale required check cannot end as ready to merge.
+- **Command consent (#406, #439, #456, #457, #458).** An operation outside the
+  stage's table asks for this cycle, this repository, every repository or deny,
+  and shows the risk. Git, `gh` and Compose exceptions, pattern grants, sensitive
+  operations such as force-push or credential reads, and configurations that
+  defeat the stage hook have their own narrower scopes. `consent_control.py`
+  lists and revokes answers. See `docs/host-permissions.md`.
+- **Sandbox grants beyond Docker (#289, #509).** Local sockets, writable paths
+  and network domains can be granted to a stage, on the executor that needs them.
+- **Local resolutions (#504).** `--from resolve --local-only` prepares a verified
+  resolution without publishing it, and `--publish-prepared` uploads that exact
+  commit, also after a failed upload.
+- **Private issues in issue review (#397).** The runtime reads the GitHub work
+  item and gives the stage a snapshot, so the stage needs no credential access.
+- **Node dependency preparation and project tool choices (#279).** Native stages
+  start with a frozen, script-disabled install, and `code_cycle.user_choices`
+  names the tools, commands and registries a project authorizes.
+- **Base branch conflicts (#305).** A conflicting GitHub change request opens a
+  resolution round that merges the verified base, followed by a rereview.
+- **Approved comment repair (#298).** `--repair-approval` applies one proposed fix
+  to a malformed triage comment.
+- **Permission view (#311).** `cycle_journal.py permissions` lists the decisions in
+  force for a repository and branch.
+- **Production delivery events (#335).** Deployments and incidents can be imported
+  into the local telemetry. No DORA metric is calculated.
 - **Verification timeouts per project and per check (#377).**
   `code_cycle.allowed_commands.timeout_seconds` sets the command timeout of
   every configured check (default `600`, as before) and
@@ -53,8 +119,8 @@ All notable changes to this project are documented here. This project follows
   links the issue that converts it to consent and a record, among them the
   child issues #455 to #459 for the vetoes no earlier issue tracked, and names the
   direct Claude and Codex baseline for its parity test. `cc-pr-review` reports
-  a change that breaks a review rule the repository states. No restriction
-  changes behaviour in this release.
+  a change that breaks a review rule the repository states. This release already
+  converts the vetoes of #455 to #459.
 
 - **Incomplete required verification ends once (#414).** A required check that
   is denied, cannot run, or exceeds its stage time limit stays `not_verified`
@@ -100,8 +166,9 @@ All notable changes to this project are documented here. This project follows
   ref deletions. It leaves out `git diff`, `log`, `show` and `grep`, whose
   options can write files or run programs past a prefix rule. Entries are recorded or marked, backed up, reverted without
   touching later edits, and reported as a conflict when edited by hand.
-- The `docker_host` grant has a Claude scope on Linux that opens only
-  `docker compose up|down|ps|logs|build`; `docker.host_socket_access: true`
+- The `docker_host` grant has a Claude scope on Linux that permits
+  `docker compose up|down|ps|logs|build`; `compose run` and every other Docker
+  command ask for their own consent. `docker.host_socket_access: true`
   pre-authorizes both scopes.
 
 ### Changed
@@ -136,26 +203,27 @@ All notable changes to this project are documented here. This project follows
 - **Native stages no longer keep their executor's full `gh` and `git` access on
   a GitHub cycle (#142).** Each Claude stage receives only its closed command
   table and a `PreToolUse` hook that validates every Bash command and its
-  arguments, refusing force-pushes in every spelling, pushes to the base
-  branch, `gh api` beyond the documented calls, chaining and substitutions.
-  Reviewers cannot push or write to GitHub beyond their comment. Codex stages
+  arguments. Force-pushes, pushes to the base branch, `gh api` beyond the
+  documented calls, chaining and substitutions are outside the table and need
+  consent. Reviewers cannot push or write to GitHub beyond their comment. Codex stages
   run with `--ignore-rules`, so they no longer inherit
   `~/.codex/rules/default.rules`, including its `forbidden` rules. Other code
   hosts, issue providers and Orca workers keep the earlier behaviour, and each
   dispatch reports whether the protection was active.
 - **Verification needs configuration.** Without `allowed_commands.test` or
-  `allowed_commands.verify`, no stage may run a test or verification command;
-  it stops `BLOCKED` and the cycle's stop line names the exact command, so it
-  can be added and the cycle resumed with `--continue`.
+  `allowed_commands.verify`, no test or verification command is authorized in
+  advance: a stage that needs one asks for consent for the exact command.
 - Reviewers on Codex and Claude verify only inside a disposable clone whose
   sandbox writes only to the clone and the dispatch's `TMPDIR`; when that
-  cannot be shown with the installed CLI, the review stops `BLOCKED`.
+  cannot be shown for the Codex clone, the runtime asks for a reduced-guarantee
+  consent (#458).
   **New requirement on Linux and WSL2:** a Claude review that may verify needs
   `bubblewrap` and `socat` for Claude Code's sandbox; without them it stops as
   an environment restriction naming both packages.
 - A Claude dispatch whose configuration could override the stage hook
-  (`disableAllHooks`, managed hooks only, or an enabled `tool.check` mod) stops
-  `BLOCKED` naming the cause.
+  (`disableAllHooks` or an enabled `tool.check` mod) asks for a separate
+  reduced-guarantee consent (#458). Managed hooks only stays a real limit and
+  stops `BLOCKED` naming the cause.
 - **Limitation:** the table governs the cycle's Bash commands and file edits,
   not the MCP, plugin or other non-Bash tools the user's configuration
   pre-approves. The cycle names them once in the stage report and keeps
@@ -178,8 +246,39 @@ All notable changes to this project are documented here. This project follows
   contracts, data, security, and host Docker access. Shared conventions grant no
   additional capabilities to read-only stages.
 
+### Security
+
+- Commands of native stages can no longer read the SSH, AWS, Codex and Claude
+  credential stores, and only publishing stages can read the `gh` store.
+  `code_cycle.user_choices.credential_reads` declares an exception (#294).
+- Changes to CI, secrets and agent or toolkit configuration always get a security
+  audit. A project rule can widen that minimum but not remove it (#259).
+
+### Known issues
+
+- A stage can end `BLOCKED` on a suite that takes 20 to 40 minutes, because it
+  does not follow the configured verification timeout (#626).
+- An accepted `not_verified` answer can be discarded when a new review words the
+  cause differently, and the resume may review the same commit again (#622, #535).
+- A permission granted for one executor does not apply when the fallback runs the
+  other one (#536).
+
 ### Fixed
 
+- **Fewer cycles stopped after the work is done.** Finished stages, clean reviews
+  and published resolutions are recovered after a refused optional read, a
+  malformed report field or an interrupted publication (#364, #412, #433, #438,
+  #464, #469, #477, #486, #510, #523, #534, #550, #568, #577, #586, #668, #677).
+- **Consent answers and verification evidence survive a resume.** Grants are
+  applied before dispatch, every refused check is asked for in one stop, and
+  frozen checks move to the fallback executor (#393, #480, #483, #491, #522, #528,
+  #543, #575, #591, #664).
+- **Quota exhaustion is remembered** across `--continue` and routes the resumed
+  stage to the available executor (#389).
+- The CI gate works on plans without the branch-protection API, and the effective
+  CI policy reaches every reviewer and resume (#470, #506).
+- Status feeds show only the selected repository's cycles, and each review run has
+  a unique identifier (#282, #415).
 - **Interrupted reviews no longer restart finding IDs at `REV-001` (#565).**
   On GitHub the runtime now publishes a dispatched review itself, after the
   dispatch completes and its result is validated against the current head, so a
