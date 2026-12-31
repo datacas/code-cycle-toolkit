@@ -1375,7 +1375,7 @@ class ResumeTests(ParallelTestCase):
 class ReviewRefusalTests(ParallelTestCase):
     """#577. Supply observed refusals independently of today's command table."""
 
-    def run_review(self, status, command, *, role="rereview", policy="parallel", **fields):
+    def run_review(self, status, command, *, role="rereview", policy="parallel", seed=None, **fields):
         commands = command if isinstance(command, list) else [command]
         class Reviewer(Stage):
             def dispatch(self, target, task, **kw):
@@ -1387,6 +1387,14 @@ class ReviewRefusalTests(ParallelTestCase):
 
         self.github = RuntimeReviewResumeTests.Remote(clock=self.clock)
         self.github.set_checks(HEAD, PASSED)
+        if seed:
+            run = contract.RunLine("CCR-" + "a" * 32, "reviewer",
+                                   contract.ModelSpec("openai", "model", None), "high")
+            _, body = contract.prepare_runtime_review(
+                contract.ReviewRecord(), {"findings": [seed]},
+                dict(schema=2, repo="owner/api", change_request_id="4", stage="review",
+                     attempt_id="attempt-earlier", head_sha=HEAD, status="CHANGES_REQUESTED"), run)
+            self.github.publish(body)
         self.stages()
         self.reviewer = Reviewer("claude", self.github, **{
             role: [(status, {"publish": False, "change_request_id": "4",
@@ -1426,6 +1434,33 @@ class ReviewRefusalTests(ParallelTestCase):
                 receipt, = contract.stage_evidence(self.github.items[-1].body)
                 self.assertEqual(AWAITING, receipt["status"])
                 self.assertEqual([dict(id="REV-001", status="open")], receipt["finding_outcomes"])
+
+    def test_677_optional_read_recovers_new_id_that_repeats_a_verified_one(self):
+        # A temporary ID is local to one response, so it may equal a prior ID.
+        prior = dict(FINDING, id="T1", title="Leak", path="src/code.py", description="Evidence")
+        verified = dict(prior, id="REV-001", status="resolved", reason="Fixed")
+        new = dict(FINDING, id="REV-001", title="Missing test", path="app.py",
+                   description="Evidence", blocks_approval=False)
+        report = self.run_review("BLOCKED", "pwd", seed=prior,
+                                 verified_findings=[verified], new_findings=[new])
+
+        self.assertEqual(AWAITING, report.verdict, report.explain())
+        receipt, = contract.stage_evidence(self.github.items[-1].body)
+        self.assertEqual([("REV-001", "resolved"), ("REV-002", "open")],
+                         sorted((item["id"], item["status"]) for item in receipt["finding_outcomes"]))
+
+    def test_677_optional_read_cannot_recover_duplicates_within_one_list(self):
+        prior = dict(FINDING, id="T1", title="Leak", path="src/code.py", description="Evidence")
+        verified = dict(prior, id="REV-001", status="resolved", reason="Fixed")
+        new = dict(FINDING, id="REV-001", title="Missing test", path="app.py", blocks_approval=False)
+        for fields in ({"verified_findings": [verified, verified], "new_findings": []},
+                       {"verified_findings": [verified],
+                        "new_findings": [new, dict(new, title="Another")]}):
+            with self.subTest(fields=fields):
+                report = self.run_review("BLOCKED", "pwd", seed=prior, **fields)
+                self.assertFalse(report.approved, report.explain())
+                self.assertIn("reported BLOCKED", report.stopped_because)
+                self.assertEqual(1, len(self.github.items))
 
     def test_optional_read_cannot_recover_invalid_candidates_or_temporary_verified_ids(self):
         candidate = dict(FINDING, id="T1", title="Missing test", path="app.py", blocks_approval=False)
