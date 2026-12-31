@@ -314,8 +314,10 @@ When the runtime explicitly declares runtime-owned review publication, return
 the complete structured result in the response without publishing a review or
 receipt. Use the runtime's canonical IDs for verified findings and give a
 reason for each closure. Include title, path and description for each new
-candidate; the runtime assigns its permanent ID and publishes the completed
-review.
+candidate. Give each new candidate a unique temporary ID matching
+`REV-[0-9]{3,}` (for example `REV-001`) and use it in `blocking_findings`
+when it blocks approval. The runtime assigns its permanent ID and publishes
+the completed review.
 
 Recover previous findings, stable IDs, and reviewed SHAs in this order:
 

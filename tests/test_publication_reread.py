@@ -453,6 +453,60 @@ class RuntimeReviewPublicationTests(RunCycleTestCase):
         def publish_review(self, repo_id, change_request_id, body):
             self.items.append(replace(th.comment(len(self.items) + 1, None), body=body))
 
+    def test_temporary_ids_publish_with_canonical_ids_and_preserve_verdict(self):
+        for role, status, local_id, blocks in (
+                ("review", "APPROVED", "REV-T1", False),
+                ("review", "APPROVED", "local_1", False),
+                ("rereview", "CHANGES_REQUESTED", "REV-TMP-1", True)):
+            with self.subTest(role=role):
+                remote = self.Remote()
+                finding = dict(id=local_id, title="A finding", path="src/code.py",
+                               description="Evidence", severity="medium", status="open",
+                               blocks_approval=blocks)
+                fields = dict(change_request_id=REQUEST, head_sha=remote.head,
+                              reviewed_head_sha=remote.head, blocking_findings=[local_id] if blocks else [])
+                if role == "review":
+                    fields["findings"] = [finding]
+                else:
+                    fields.update(new_findings=[finding], verified_findings=[])
+                reviewer = Scripted("claude", reviews=[block(status, **fields)])
+                report = self.run_cycle(Scripted("codex", resolutions=[block("BLOCKED")]), reviewer,
+                                        start_from=role, change_request_id=REQUEST, history_remote=remote)
+                self.assertIn("REV-[0-9]{3,} (for example REV-001)", reviewer.dispatched[0])
+                self.assertEqual(status, report.verdict, report.stopped_because)
+                self.assertEqual(1, len(remote.items))
+                receipt, = rc.stage_evidence(remote.items[0].body)
+                self.assertEqual(status, receipt["status"])
+                self.assertEqual([dict(id="REV-001", status="open")], receipt["finding_outcomes"])
+                recovered = rc.recover_comment_history(remote.items, trusted_authors=("reviewer",))
+                self.assertEqual([("REV-001", blocks)], [(f.id, f.blocks_approval) for f in recovered.findings])
+                self.assertEqual(int(blocks), report.stage_details[0].findings["findings_blocking"])
+
+    def test_rejected_review_preserves_original_findings_in_decisions_record(self):
+        finding = dict(id="REV-TMP-1", title="A finding", path="src/code.py",
+                       description="Evidence", severity="medium", status="open", blocks_approval=True)
+        for entries, error in (([finding, {**finding, "title": "Another"}], "duplicate id"),
+                               ([{**finding, "path": None}], "invalid path"),
+                               ([{key: value for key, value in finding.items() if key != "status"}],
+                                "invalid status")):
+            with self.subTest(error=error):
+                remote = self.Remote()
+                result = block("CHANGES_REQUESTED", change_request_id=REQUEST, head_sha=remote.head,
+                               reviewed_head_sha=remote.head, blocking_findings=["REV-TMP-1"],
+                               new_findings=entries, verified_findings=[])
+                report = self.run_cycle(Scripted("codex"), Scripted("claude", reviews=[result]),
+                                        start_from="rereview", change_request_id=REQUEST, history_remote=remote)
+                self.assertEqual("BLOCKED", report.status)
+                self.assertEqual("publication_unverified", report.stop_reason)
+                self.assertEqual([], remote.items)
+                path = required(rc.save_decisions(report, self.home / "decisions"))
+                self.assertIn(f"'REV-TMP-1' has {error}", report.explain())
+                self.assertIn(str(path), report.explain())
+                rejected = json.loads(path.read_text(encoding="utf-8"))["rejected_review"]
+                self.assertEqual("CHANGES_REQUESTED", rejected["status"])
+                self.assertEqual(entries, rejected["new_findings"])
+                self.assertEqual(["REV-TMP-1"], rejected["blocking_findings"])
+
     def test_interrupted_review_does_not_publish_and_relaunch_assigns_ids(self):
         remote = self.Remote()
         finding = dict(id="REV-001", title="A finding", path="src/code.py",

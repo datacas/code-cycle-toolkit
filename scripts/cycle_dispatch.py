@@ -1038,7 +1038,9 @@ class StageDispatch:
                 "\nRuntime-owned review publication: do not publish any review comment or "
                 "stage receipt. Return the complete structured review result only, with "
                 "title, path, description, severity, status, blocks_approval for every new "
-                "candidate, using temporary unique REV IDs; optionally include matches_id "
+                "candidate. Use a unique temporary ID per new candidate in this response "
+                "matching REV-[0-9]{3,} (for example REV-001). Use those same IDs in "
+                "blocking_findings for blocking candidates. Optionally include matches_id "
                 "for a candidate matching a prior canonical finding. For verified findings "
                 "use the prior canonical ID and include a reason for every closure. "
                 "The runtime validates, assigns canonical IDs and publishes after completion. "
@@ -1185,10 +1187,6 @@ class StageDispatch:
                         or self.remote.probe(self.repo_id, change_request_id).head_sha != head
                         or (self.plan_head and self.plan_head != head)):
                     raise self.api.ContractError("review is not bound to the current change request head")
-                if reported.status in self.api.CLEAN_REVIEW_STATUSES:
-                    problem = self.api.clean_review_problem(payload, role)
-                    if problem:
-                        raise self.api.ContractError(problem)
                 if (self.plan_managed and self.execution_plan.stage("security").selected
                         and payload.get("security_audit_ran") is not True):
                     raise self.api.ContractError("required security audit was omitted")
@@ -1208,6 +1206,10 @@ class StageDispatch:
                 normalized, body = prepare_runtime_review(
                     prior_review, payload, receipt, run,
                     reconciliation=reported.runtime.get("reconciliation"))
+                if reported.status in self.api.CLEAN_REVIEW_STATUSES:
+                    problem = self.api.clean_review_problem(payload, role, validated_candidates=True)
+                    if problem:
+                        raise self.api.ContractError(problem)
                 current = self.remote.comments(self.repo_id, change_request_id)
                 # Ordinary discussion can arrive while a reviewer runs. Only
                 # changes to the trusted contract can conflict with assignment.
@@ -1238,6 +1240,14 @@ class StageDispatch:
                 self.report.stage_details[-1].status = reported.status
                 self.report.stage_details[-1].findings = findings
             except (self.api.ContractError, self.api.CycleDriverError) as error:
+                self.report.rejected_review = {
+                    "stage": role, "change_request_id": change_request_id,
+                    "attempt_id": result.artifacts.get("dispatch_attempt_id") if result else None,
+                    "status": reported.status, "error": str(error),
+                    **{key: payload[key] for key in (
+                        "head_sha", "reviewed_head_sha", "blocking_findings", "findings",
+                        "new_findings", "verified_findings") if key in payload},
+                }
                 return reported, self.stop(f"runtime review publication: {error}", "BLOCKED",
                                            reported=reported, stop_reason="publication_unverified")
         # The dispatch and the work are different facts. This records what the

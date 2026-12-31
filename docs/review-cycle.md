@@ -468,6 +468,20 @@ names at least one login, because it could not trust its own comment
 otherwise. Without one, the reviewer publishes its comment as before and no
 identity is assigned by the runtime.
 
+For both `review` and `rereview`, the prompt asks for a unique temporary ID
+matching `REV-[0-9]{3,}`, such as `REV-001`, for each new candidate. Use the
+same ID in `blocking_findings` when the candidate blocks approval. These keys
+are local to one response. The runtime accepts any unique, nonblank, single-line
+string, including `REV-T1` and `REV-TMP-1`, and assigns canonical IDs before
+publication. It rebuilds the blocking list from the canonical findings and
+their approval flags. Verified findings and `matches_id` refer to prior IDs.
+
+An invalid finding stops publication with `BLOCKED` and
+`publication_unverified`. The diagnostic names the finding and field, using
+the list position when the ID is missing. The stop prints the path to the
+private decisions JSON. Its `rejected_review` entry retains the original
+verdict, head, attempt, finding lists and blocking IDs for inspection.
+
 A version-1 `code-cycle-review` metadata block binds the published snapshot
 to its attempt and reviewed head, names the superseded attempt, and records
 the internal identity and path of each canonical finding ID. The runtime

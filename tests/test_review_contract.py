@@ -794,6 +794,24 @@ class CommentHistoryRecoveryTests(unittest.TestCase):
         self.assertEqual("REV-004", distinct.findings[-1].id)
         self.assertNotEqual(distinct.identities["REV-001"], distinct.identities["REV-004"])
 
+    def test_runtime_rereview_maps_only_the_blocking_candidate_to_its_canonical_id(self):
+        run = contract.RunLine("CCR-" + "b" * 32, "reviewer",
+                               contract.ModelSpec("openai", "model", None), "high")
+        receipt = dict(schema=2, repo="owner/repo", change_request_id="1",
+                       stage="rereview", head_sha="a" * 40, attempt_id="second",
+                       status="CHANGES_REQUESTED")
+        prior = contract.ReviewRecord(reserved_ids={"REV-004"})
+        candidate = dict(path="src/code.py", description="Evidence", status="open", severity="medium")
+        payload = dict(new_findings=[
+            dict(candidate, id="REV-TMP-1", title="Blocking", blocks_approval=True),
+            dict(candidate, id="REV-TMP-2", title="Advisory", blocks_approval=False),
+        ], verified_findings=[], blocking_findings=["REV-TMP-1"])
+        normalized, body = contract.prepare_runtime_review(prior, payload, receipt, run)
+        self.assertEqual("CHANGES_REQUESTED", normalized["status"])
+        self.assertEqual(["REV-005"], normalized["blocking_findings"])
+        self.assertEqual(["REV-005", "REV-006"], [f.id for f in self.recover(body).findings])
+        self.assertNotIn("REV-TMP", body)
+
     def test_runtime_rereview_closes_only_with_a_reason_and_keeps_omitted_open(self):
         run = contract.RunLine("CCR-" + "b" * 32, "reviewer",
                                contract.ModelSpec("openai", "model", None), "high")

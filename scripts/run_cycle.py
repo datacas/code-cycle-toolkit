@@ -1036,6 +1036,8 @@ class CycleReport:
     readiness: Readiness | None = None
     #: Where the full decisions record was saved, when it was.
     decisions_path: Path | None = None
+    #: Original evidence from a completed review rejected before publication.
+    rejected_review: dict | None = None
     #: What happened between stages, such as each read or wait of the CI gate,
     #: as `(stages before it, line)`. Already safe to print.
     notes: list[tuple[int, str]] = field(default_factory=list)
@@ -1114,6 +1116,11 @@ class CycleReport:
             lines.extend(text for position, text in self.notes if position == index + 1)
         if self.stopped_because:
             lines.append(f"  stopped: {self.stopped_because}")
+        if self.rejected_review is not None:
+            if self.decisions_path is not None:
+                lines.append(f"  rejected review: {self.decisions_path}")
+            else:
+                lines.append("  rejected review: decisions record unavailable")
         if self.gates is not None:
             lines.append(_gates_line(self.gates))
         for item in self.pending_verification:
@@ -1143,6 +1150,10 @@ class CycleReport:
         never instructions.
         """
         record = self._decisions()
+        if self.rejected_review is not None:
+            record = {**(record or {}), "repo": self.repo_id, "task": self.task_id,
+                      "status": self.status, "stop_reason": self.stop_reason,
+                      "rejected_review": self.rejected_review}
         if record is not None and self.grantable:
             # Definitions only: nothing here was asked, and nothing is granted.
             record = {**record, "grantable": [request.record() for request in self.grantable]}
@@ -2715,7 +2726,8 @@ ROLE_FINDING_STATUSES = {
 }
 
 
-def _finding_statuses(payload: dict | None, role: str) -> dict[str, str] | None:
+def _finding_statuses(payload: dict | None, role: str, *,
+                      validated_candidates: bool = False) -> dict[str, str] | None:
     """The last status each finding ended a stage's result in, or None.
 
     None means the result carries no readable finding list: an entry without a
@@ -2735,19 +2747,21 @@ def _finding_statuses(payload: dict | None, role: str) -> dict[str, str] | None:
                 else ("resolved_findings", "unresolved_findings"))
     else:
         return None
-    lists = [payload.get(key) for key in keys if key in payload]
-    if not lists or any(not isinstance(entries, list) for entries in lists):
+    lists = {key: payload[key] for key in keys if key in payload}
+    if not lists or any(not isinstance(entries, list) for entries in lists.values()):
         return None
     vocabulary = ROLE_FINDING_STATUSES[role]
     statuses: dict[str, str] = {}
-    for entries in lists:
+    for key, entries in lists.items():
+        temporary = validated_candidates and key in {"findings", "new_findings"}
         for item in entries:
             if not isinstance(item, dict):
                 return None
             finding_id, status = item.get("id"), item.get("status")
             # The type first: a JSON list or object is unhashable, and a
             # membership test on it would raise instead of reading as unknown.
-            if (not isinstance(finding_id, str) or FINDING_ID.fullmatch(finding_id) is None
+            if (not isinstance(finding_id, str)
+                    or (not temporary and FINDING_ID.fullmatch(finding_id) is None)
                     or not isinstance(status, str) or status not in vocabulary):
                 return None
             statuses[finding_id] = vocabulary[status]
@@ -3182,7 +3196,8 @@ def _pull_number(reference: str | None) -> str | None:
     return value if re.fullmatch(r"[1-9][0-9]{0,9}", value) else None
 
 
-def clean_review_problem(payload: dict | None, role: str) -> str | None:
+def clean_review_problem(payload: dict | None, role: str, *,
+                         validated_candidates: bool = False) -> str | None:
     """Why a clean review status is not a valid completed clean review (#228).
 
     A clean status alone is not a successful review, and an empty finding list
@@ -3203,7 +3218,7 @@ def clean_review_problem(payload: dict | None, role: str) -> str | None:
         return "it carries no blocking_findings list"
     if blocking:
         return "it lists blocking findings"
-    if _finding_statuses(payload, role) is None:
+    if _finding_statuses(payload, role, validated_candidates=validated_candidates) is None:
         return "its findings cannot be read"
     keys = ("findings",) if role == "review" else ("verified_findings", "new_findings")
     entries = [item for key in keys if isinstance(payload.get(key), list)

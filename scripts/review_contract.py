@@ -1069,6 +1069,30 @@ def next_finding_id(record: ReviewRecord | Iterable[Finding]) -> str:
     return f"{FINDING_PREFIX}{next_number:03d}"
 
 
+def _candidate_fields(candidate: object, position: int, seen: set[str]) -> tuple[str, str, str]:
+    if not isinstance(candidate, dict):
+        raise ContractError(f"review finding #{position} must be an object")
+    local_id = candidate.get("id")
+    # The local ID is only a key within this response. It never becomes a
+    # published header or receipt ID, even when it looks canonical.
+    if not isinstance(local_id, str) or not local_id.strip() or local_id.splitlines() != [local_id]:
+        raise ContractError(f"review finding #{position} has invalid id {ascii(local_id)[:80]}")
+    label = ascii(local_id)[:80]
+    if local_id in seen:
+        raise ContractError(f"review finding {label} has duplicate id")
+    for field in ("title", "path"):
+        value = candidate.get(field)
+        if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
+            raise ContractError(f"review finding {label} has invalid {field}")
+    if candidate.get("severity") not in SEVERITIES:
+        raise ContractError(f"review finding {label} has invalid severity")
+    if candidate.get("status") != "open":
+        raise ContractError(f"review finding {label} has invalid status")
+    if not isinstance(candidate.get("blocks_approval"), bool):
+        raise ContractError(f"review finding {label} has invalid blocks_approval")
+    return local_id, candidate["title"], candidate["path"]
+
+
 def prepare_runtime_review(
     prior: ReviewRecord, payload: dict, receipt: dict, run: RunLine,
     *, reconciliation: dict | None = None,
@@ -1084,22 +1108,14 @@ def prepare_runtime_review(
     if not isinstance(new, list) or not isinstance(verified, list):
         raise ContractError("completed review requires finding lists")
     findings = {f.id: f for f in prior.findings}
+    prior_ids = set(findings)
     identities = dict(prior.identities)
     paths = dict(prior.paths)
     details: dict[str, str] = {}
     touched: set[str] = set()
     candidates: set[str] = set()
-    for candidate in new:
-        if not isinstance(candidate, dict):
-            raise ContractError("review finding must be an object")
-        local_id, title, path = (candidate.get(key) for key in ("id", "title", "path"))
-        if (not isinstance(local_id, str) or not re.fullmatch(r"REV-[0-9]{3,}", local_id)
-                or local_id in candidates or not isinstance(title, str) or not title.strip()
-                or "\n" in title or "\r" in title
-                or not isinstance(path, str) or not path.strip() or "\n" in path or "\r" in path
-                or candidate.get("severity") not in SEVERITIES or candidate.get("status") != "open"
-                or not isinstance(candidate.get("blocks_approval"), bool)):
-            raise ContractError("invalid or duplicate review finding")
+    for position, candidate in enumerate(new, 1):
+        local_id, title, path = _candidate_fields(candidate, position, candidates)
         candidates.add(local_id)
         matches = [f for f in findings.values()
                    if _normalized_title(f.title) == _normalized_title(title)
@@ -1107,7 +1123,8 @@ def prepare_runtime_review(
         explicit = candidate.get("matches_id")
         if len(matches) > 1 or (explicit is not None
                                 and (len(matches) != 1 or matches[0].id != explicit)):
-            raise FindingCollisionError(f"ambiguous or incompatible prior match for {title!r}")
+            raise FindingCollisionError(
+                f"review finding {ascii(local_id)[:80]} has ambiguous or incompatible matches_id")
         if matches:
             previous = matches[0]
             finding_id = previous.id
@@ -1117,21 +1134,23 @@ def prepare_runtime_review(
                 findings=list(findings.values()), reserved_ids=prior.reserved_ids))
             identities[finding_id] = _identity(receipt, local_id)
         if finding_id in touched:
-            raise FindingCollisionError(f"multiple candidates match {finding_id}")
+            raise FindingCollisionError(
+                f"review finding {ascii(local_id)[:80]} duplicates match for {finding_id}")
         touched.add(finding_id)
         paths[finding_id] = path
         findings[finding_id] = merge_finding(previous, Finding(
             finding_id, candidate["severity"], "open", candidate["blocks_approval"], title))
         details[finding_id] = str(candidate.get("description", ""))
-    for candidate in verified:
+    for position, candidate in enumerate(verified, 1):
         if not isinstance(candidate, dict):
-            raise ContractError("verified finding must be an object")
+            raise ContractError(f"verified finding #{position} must be an object")
         finding_id = candidate.get("id")
-        if not isinstance(finding_id, str) or finding_id not in findings or finding_id in touched:
-            raise FindingCollisionError(f"unknown or duplicate verified finding {finding_id!r}")
+        if not isinstance(finding_id, str) or finding_id not in prior_ids or finding_id in touched:
+            raise FindingCollisionError(
+                f"verified finding #{position} has unknown or duplicate id {ascii(finding_id)[:80]}")
         status = candidate.get("status")
-        if status not in {"still_open", "open", "resolved", "not_applicable"}:
-            raise ContractError(f"invalid verified finding outcome for {finding_id}")
+        if not isinstance(status, str) or status not in {"still_open", "open", "resolved", "not_applicable"}:
+            raise ContractError(f"verified finding {finding_id} has invalid status")
         previous = findings[finding_id]
         reason = candidate.get("reason") or candidate.get("description") or candidate.get("evidence")
         if status in {"resolved", "not_applicable"} and not reason:
@@ -1140,7 +1159,7 @@ def prepare_runtime_review(
         open_ = status in {"open", "still_open"}
         blocks = candidate.get("blocks_approval", previous.blocks_approval) if open_ else False
         if not isinstance(blocks, bool):
-            raise ContractError(f"invalid approval blocking for {finding_id}")
+            raise ContractError(f"verified finding {finding_id} has invalid blocks_approval")
         findings[finding_id] = replace(previous, status="open" if open_ else status,
                                        blocks_approval=blocks)
         details[finding_id] = str(reason or "")
