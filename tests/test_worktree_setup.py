@@ -13,9 +13,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import cycle_dispatch  # noqa: E402
 import executors as ex  # noqa: E402
 import execution_profiles  # noqa: E402
 import grants  # noqa: E402
@@ -378,6 +380,79 @@ class BaseBranchTrustTests(SetupTestCase):
         self.assertEqual("ok", report["status"], report)
         self.assertTrue((worktree / ".env").is_file())
 
+    def branch_naming_itself(self) -> dict:
+        """A reviewed branch whose own configuration names it as the base and opts in."""
+        text = ("code_cycle:\n  repository:\n    default_branch: task-self\n  worktree:\n"
+                "    review_clone_local_files: true\n    setup:\n"
+                "      - copy: .env\n        source: local\n")
+        git(self.source, "checkout", "-q", "-b", "task-self")
+        self.commit_config(text)
+        return rc._worktree_config_from_text(text)
+
+    def test_a_branch_naming_itself_as_the_base_is_not_read_as_the_base(self) -> None:
+        # No `origin/HEAD` here: the repository was made with `git init`.
+        self.commit_config("code_cycle: {}\n")
+        config = self.branch_naming_itself()
+        driver = rc.worktree_setup_runtime(config, str(self.source), managed=True)
+        assert driver.base_setup is not None
+        self.assertEqual(frozenset(), driver.base_setup.local_pairs("review"))
+        self.assertIn("refs/heads/main", driver.base_note)
+        clone = self.clone()
+        broker = self.broker()
+        report = self.runtime(config, base_setup=driver.base_setup,
+                              base_note=driver.base_note).run(
+            str(clone), role="review", clone=True, consent=broker)
+        self.assertEqual("consent_required", report["status"], report)
+        self.assertFalse((clone / ".env").exists())
+        self.assertEqual({"files": [[".env", ".env"]]},
+                         operation_of(broker.pending[0].grant)["detail"])
+
+    def test_an_unidentified_base_asks_even_when_the_configuration_names_one(self) -> None:
+        # Neither `origin/HEAD` nor `main` or `master`: nothing names the base
+        # but the working configuration, which the reviewed branch controls.
+        git(self.source, "branch", "-m", "main", "trunk")
+        config = self.branch_naming_itself()
+        driver = rc.worktree_setup_runtime(config, str(self.source), managed=True)
+        self.assertIsNone(driver.base_setup)
+        self.assertIn("could not be identified", driver.base_note)
+        clone = self.clone()
+        broker = self.broker()
+        report = self.runtime(config, base_setup=driver.base_setup,
+                              base_note=driver.base_note).run(
+            str(clone), role="rereview", clone=True, consent=broker)
+        self.assertEqual("consent_required", report["status"], report)
+        self.assertFalse((clone / ".env").exists())
+
+
+class ConsentHintTests(SetupTestCase):
+    """The unattended stop lists only the answers the question accepts."""
+
+    def test_a_setup_question_is_never_offered_forever(self) -> None:
+        grant = ws.grant_for("review_local_files", "review_clone",
+                             {"files": [[".env", ".env"]]}, "linux")
+        self.assertEqual((grants.ALLOW_CYCLE, grants.ALLOW_PERSISTENT, grants.DENY),
+                         grants.answer_choices(grant.operation))
+        with self.assertRaises(grants.GrantError):
+            self.broker().apply_answer(grant, grant.scopes[0], grants.ALLOW_GLOBAL)
+        asked = SimpleNamespace(role="review", grant=grant, blocker={"command": "copy .env"})
+        stage = SimpleNamespace(
+            consent=SimpleNamespace(pending=[asked], prompt=None), report=SimpleNamespace(),
+            api=rc, stop=lambda because, **_options: because)
+        nothing: Any = SimpleNamespace()
+        because: Any = cycle_dispatch.StageDispatch.unfinished(stage, nothing, nothing, None)
+        self.assertIn(f"--grant {grant.id}=cycle|persistent|deny)", because)
+        self.assertNotIn("forever", because)
+
+    def test_other_questions_keep_the_answers_they_accept(self) -> None:
+        self.assertEqual(("cycle", "persistent", "forever", "deny"),
+                         grants.answer_choices({"tool": "Bash"}))
+        self.assertEqual(("cycle", "deny"),
+                         grants.answer_choices({"sensitive": {"cycle_only": True}}))
+        self.assertEqual(("cycle", "deny"),
+                         grants.answer_choices({"compose": {"resolution": "timeout"}}))
+        self.assertEqual(("deny",), grants.answer_choices(
+            {"kind": grants.WORKTREE_SETUP_KIND, "scope_policy": "unknown"}))
+
 
 class PublicationGuardTests(SetupTestCase):
     """AC-7: a copied file is never pushed, even after a forced `git add`."""
@@ -449,6 +524,61 @@ class PublicationGuardTests(SetupTestCase):
                 self.assertIn("contains .env", evidence["error"])
                 self.assertNotIn(SECRET, json.dumps(evidence))
         self.assertFalse(any("push" in argv for argv in commands))
+
+    def test_a_destination_starting_with_a_colon_is_refused_with_its_cause(self) -> None:
+        with self.assertRaises(ws.SetupError) as raised:
+            ws.parse(config_of([{"copy": ".env", "source": "local", "to": ":local.env"}]))
+        self.assertIn("pathspec", str(raised.exception))
+
+    def test_a_marker_path_starting_with_a_colon_is_still_checked_literally(self) -> None:
+        # Both readers keep such a path, and the check names it literally.
+        clone = self.prepared()
+        marker = clone / ".git" / publication.SETUP_MARKER
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+        payload["copied"] = [{"path": ":local.env"}, {"path": "-local.env"}]
+        marker.write_text(json.dumps(payload), encoding="utf-8")
+        self.assertEqual((":local.env", "-local.env"), publication.setup_copied_paths(str(clone)))
+        self.assertEqual((":local.env", "-local.env"), sp._setup_copied_paths(str(clone)))
+        sp._refuse_setup_files(str(clone), subprocess.run)  # nothing committed: no refusal
+        self.assertEqual(":(literal):local.env", publication.literal_pathspec(":local.env"))
+
+    def test_a_copied_file_starting_with_a_dash_is_guarded_too(self) -> None:
+        names = ["-local.env"]
+        for name in names:
+            with self.subTest(name=name):
+                clone = self.clone(f"clone{names.index(name)}")
+                git(clone, "checkout", "-q", "-b", "task-589")
+                git(clone, "remote", "set-url", "origin", "git@github.com:owner/repository.git")
+                report = self.runtime(
+                    config_of([{"copy": ".env", "source": "local", "to": name}])).run(
+                    str(clone), role="implement", clone=True)
+                self.assertEqual("ok", report["status"], report)
+                self.assertEqual((name,), publication.setup_copied_paths(str(clone)))
+                self.assertEqual((name,), sp._setup_copied_paths(str(clone)))
+                sp._refuse_setup_files(str(clone), subprocess.run)  # nothing committed yet
+                git(clone, "add", "-f", "--", f"./{name}")
+                git(clone, "commit", "-qm", "forced")
+                with self.assertRaises(sp.PolicyError) as raised:
+                    sp._refuse_setup_files(str(clone), subprocess.run)
+                self.assertIn(name, str(raised.exception))
+                self.assertNotIn(SECRET, str(raised.exception))
+
+                def run(argv, **options):
+                    if argv[0] == "gh":
+                        return subprocess.CompletedProcess(
+                            argv, 0, '{"viewerPermission": "WRITE"}', "")
+                    if argv[:2] == ["git", "ls-remote"]:
+                        return subprocess.CompletedProcess(argv, 0, argv[-1] + "\n", "")
+                    if "push" in argv:
+                        raise AssertionError("the upload must never start")
+                    options.pop("env", None)
+                    return subprocess.run(argv, **options)
+
+                evidence = publication.transport(
+                    "push", "owner/repository", "main", cwd=str(clone), run=run)
+                self.assertEqual("failed", evidence["status"])
+                self.assertEqual(name, evidence["setup_file"])
+                self.assertNotIn(SECRET, json.dumps(evidence))
 
 
 class ProposalTests(SetupTestCase):

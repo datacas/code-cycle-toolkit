@@ -2982,7 +2982,7 @@ def _setup_copied_paths(cwd: str | None) -> tuple[str, ...]:
         copied, list) else []
     return tuple(dict.fromkeys(
         path for path in paths
-        if isinstance(path, str) and path and not path.startswith(("-", "/", ":"))
+        if isinstance(path, str) and path and not path.startswith("/")
         and ".." not in path.split("/")))
 
 
@@ -2995,7 +2995,9 @@ def _refuse_setup_files(cwd: str | None, run) -> None:
     """
     for copied in _setup_copied_paths(cwd):
         try:
-            result = run(["git", "rev-list", "HEAD", "--not", "--remotes=origin", "--", copied],
+            # A literal pathspec: a copied file may start with `-` or `:`.
+            result = run(["git", "rev-list", "HEAD", "--not", "--remotes=origin", "--",
+                          f":(literal){copied}"],
                          cwd=cwd, capture_output=True, text=True, timeout=30,
                          stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as error:

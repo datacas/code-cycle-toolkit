@@ -91,8 +91,18 @@ def setup_copied_paths(cwd: str | None) -> tuple[str, ...]:
         copied, list) else []
     return tuple(dict.fromkeys(
         path for path in paths
-        if isinstance(path, str) and path and not path.startswith(("-", "/", ":"))
+        if isinstance(path, str) and path and not path.startswith("/")
         and ".." not in path.split("/")))
+
+
+def literal_pathspec(path: str) -> str:
+    """`path` as a pathspec Git reads literally, whatever it starts with.
+
+    A copied file may be named `-local.env` or `:local.env`: after `--` a
+    leading `-` is no option, and the `literal` magic keeps a leading `:` and
+    any glob character from being read as pathspec syntax.
+    """
+    return f":(literal){path}"
 
 
 def is_publication_branch(branch: str, base: str | None) -> bool:
@@ -157,7 +167,7 @@ def transport(action: str, repo: str, base: str, *, cwd: str | None = None,
         # hold yet is checked, and a match names the file, never its contents.
         for copied in setup_copied_paths(cwd):
             touching = command(["git", "rev-list", head, "--not", "--remotes=origin",
-                                "--", copied]).stdout.split()
+                                "--", literal_pathspec(copied)]).stdout.split()
             if touching:
                 evidence["setup_file"] = copied
                 raise ValueError(

@@ -500,10 +500,13 @@ class StageDispatch:
             if self.consent.prompt is None and asked.grant.operation and command:
                 # Nobody can answer a run without a human channel (`--detach`, no
                 # terminal): the stop names the authorization it lacks and the
-                # decision stays pending in the decisions record (#464).
+                # decision stays pending in the decisions record (#464). The
+                # hint lists only the answers this operation accepts.
+                from grants import answer_choices
                 because += (f"; no one was attached to answer, nothing was granted: "
                             f"`{self.api.readable(str(command), 200)}` is pending as a decision "
-                            f"(answer it with --grant {asked.grant.id}=cycle|persistent|forever|deny)")
+                            f"(answer it with --grant {asked.grant.id}="
+                            f"{'|'.join(answer_choices(asked.grant.operation))})")
             return self.stop(because, reported=reported, stop_reason="permission_required")
         if not outcome.succeeded:
             if outcome.result is not None and outcome.result.failure_code in {

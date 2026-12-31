@@ -294,6 +294,30 @@ def compose_timeout(op: dict[str, Any] | None) -> bool:
     return isinstance(compose, dict) and compose.get("resolution") == "timeout"
 
 
+#: The answers each `scope_policy` accepts, in the order a hint lists them.
+SCOPE_POLICY_ANSWERS = {
+    "cycle": (ALLOW_CYCLE, DENY),
+    "cycle_repository": (ALLOW_CYCLE, ALLOW_PERSISTENT, DENY),
+    "cycle_repository_global": (ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY),
+}
+
+
+def answer_choices(op: dict[str, Any] | None) -> tuple[str, ...]:
+    """The `--grant` answers `apply_answer` accepts for this operation.
+
+    A hint that lists an answer the operation refuses sends the user into the
+    same stop again, so the hint and the check read the same table.
+    """
+    operation = op or {}
+    if operation.get("kind") in SCOPE_POLICY_KINDS:
+        policy = operation.get("scope_policy")
+        return SCOPE_POLICY_ANSWERS.get(policy, (DENY,)) if isinstance(policy, str) else (DENY,)
+    sensitive = operation.get("sensitive")
+    if (isinstance(sensitive, dict) and sensitive.get("cycle_only")) or compose_timeout(operation):
+        return (ALLOW_CYCLE, DENY)
+    return (ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY)
+
+
 def make_grant(op: dict[str, Any], executor: str, platform: str) -> SensitiveGrant:
     pattern = json.dumps(op, sort_keys=True)
     program = _command_program(op) if op.get("tool") == "Bash" else "edit"
@@ -1551,11 +1575,7 @@ class ConsentBroker:
     def apply_answer(self, grant: SensitiveGrant, scope: GrantScope, answer: str,
                      *, persist: bool = True) -> str:
         if (grant.operation or {}).get("kind") in SCOPE_POLICY_KINDS:
-            policy = (grant.operation or {}).get("scope_policy")
-            allowed = {"cycle": {ALLOW_CYCLE, DENY},
-                       "cycle_repository": {ALLOW_CYCLE, ALLOW_PERSISTENT, DENY},
-                       "cycle_repository_global": {ALLOW_CYCLE, ALLOW_PERSISTENT, ALLOW_GLOBAL, DENY}}
-            if answer not in (allowed.get(policy, {DENY}) if isinstance(policy, str) else {DENY}):
+            if answer not in answer_choices(grant.operation):
                 named = ("reduced-guarantee" if (grant.operation or {}).get("kind")
                          == REDUCED_GUARANTEE_KIND else "worktree setup")
                 raise GrantError(f"{grant.id}: {answer!r} exceeds the {named} consent scope")

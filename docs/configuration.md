@@ -237,12 +237,19 @@ code_cycle:
 The code under review runs in that clone and can read the file, so opt in only
 for files a reviewed branch may see. The opt-in and its local-file steps take
 effect only as the base branch declares them. The runtime reads that
-declaration from Git (`origin/HEAD`, then `repository.default_branch`, then
-`main` or `master`), never from the working tree. When the branch under review
-adds the opt-in or changes the file list, no local file is copied until you
-consent to that exact list, for the cycle or for the repository. A changed list
-asks again. Base-branch trust for the other configuration keys is tracked in
+declaration from Git (`origin/HEAD`, then `main` or `master`), never from the
+working tree. `repository.default_branch` does not name that branch here: the
+configuration the cycle loaded can be the reviewed branch's own, which could
+name itself. When the base is called something else and `origin/HEAD` is not
+set, nothing is trusted and you are asked; `git remote set-head origin --auto`
+sets it. When the branch under review adds the opt-in or changes the file list,
+or the base cannot be identified, no local file is copied until you consent to
+that exact list, for the cycle or for the repository. A changed list asks
+again. Base-branch trust for the other configuration keys is tracked in
 #666.
+
+A path that starts with `:` is refused when the configuration is read, because
+Git reads a leading colon as pathspec syntax and could not check that file.
 
 **Commands ask first.** A `run` step runs with your privileges, outside the
 stage sandbox. It runs only after a consent bound to its exact text; a changed

@@ -631,9 +631,13 @@ def worktree_setup_runtime(config: dict, cwd: str | None, *, managed: bool,
     base_setup, base_note = None, "no checkout to read the base branch from"
     if source_root is not None and any(
             setup.local_pairs(role) for role in worktree_setup_module.CLONE_STAGES):
-        configured = base_branch_of(config, None)
+        # `repository.default_branch` is deliberately not a candidate: `config`
+        # can be the reviewed branch's own file, and a branch that named itself
+        # there would have its own declaration read as the base one. Without
+        # `origin/HEAD`, `main` or `master`, nothing is trusted and the user is
+        # asked for the exact file list.
         candidates = tuple(
-            ref for name in (configured, "main", "master") if name
+            ref for name in ("main", "master")
             for ref in (f"refs/remotes/origin/{name}", f"refs/heads/{name}"))
         base_setup, base_note = worktree_setup_module.base_setup_of(
             source_root, CONFIG_NAME, candidates, _worktree_config_from_text, run)

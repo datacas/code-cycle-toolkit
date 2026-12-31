@@ -138,6 +138,10 @@ def _relative_path(value: Any, where: str) -> str:
     if text.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", text):
         raise SetupError(f"{where} must be relative to the repository root")
     parts = [part for part in text.split("/") if part not in ("", ".")]
+    if parts and parts[0].startswith(":"):
+        # Git reads a leading colon as pathspec magic, so its ignore check
+        # cannot name such a file; say so here instead of failing there.
+        raise SetupError(f"{where} must not start with ':', which Git reads as pathspec syntax")
     if not parts or any(part == ".." for part in parts):
         raise SetupError(f"{where} must stay inside the repository")
     if parts[0].lower() == ".git" or any(part.lower() == ".git" for part in parts):
@@ -895,8 +899,9 @@ def base_setup_of(source_root: str | Path, config_name: str, candidates: tuple[s
                   run=subprocess.run) -> tuple[Setup | None, str]:
     """The declaration of the base branch, read from Git, never from a working tree.
 
-    `origin/HEAD` is preferred to a branch the working configuration names,
-    because that configuration can belong to the branch under review.
+    `origin/HEAD` comes first. `candidates` must never carry a name taken from
+    the working configuration, because that configuration can belong to the
+    branch under review, which would then choose its own base.
     """
     root = Path(source_root)
     refs = []
