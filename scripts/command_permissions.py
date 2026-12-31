@@ -810,6 +810,7 @@ def _reconcile_blocked(payload: dict[str, Any], role: str, completed: frozenset[
 def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, Any]],
                     verification: Any, ci_policy: str) -> str | None:
     """Only a complete clean review can dispense with refused reads (#577)."""
+    from review_contract import ContractError, validated_review_candidates
     from run_cycle import _checks, clean_review_problem
     from verification_plan import normalize_tests
 
@@ -824,7 +825,11 @@ def _review_problem(payload: dict[str, Any], role: str, denials: list[dict[str, 
             or payload.get("stop_reason") or payload.get("agent_essential_permission")
             or payload.get("agent_stop_reason")):
         return "the review reports an unresolved blocker"
-    problem = clean_review_problem(payload, role)
+    try:
+        validated_review_candidates(payload, role)
+    except ContractError as error:
+        return str(error)
+    problem = clean_review_problem(payload, role, validated_candidates=True)
     if problem:
         return problem
     if ci_policy == "strict":

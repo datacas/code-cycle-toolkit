@@ -281,7 +281,10 @@ For `review` and `rereview`, the runtime examines all refusals together when
 the stage reports `BLOCKED`, `FAILED` or `failed`. Recovery requires a full
 matching `head_sha` and `reviewed_head_sha`, readable findings with explicit
 approval flags, an empty `blocking_findings` list and no open blocker.
-Rereview supplies both `verified_findings` and `new_findings`. The runtime
+Recovery validates new candidates under the same rules as publication.
+Unique, nonblank, single-line IDs such as `T1` and `REV_1` are local to the
+response. Rereview supplies both `verified_findings` and `new_findings`.
+Verified findings still require their prior canonical IDs. The runtime
 checks the prior findings and the current change request before publication.
 An unresolved question, pending publication, environment blocker, required
 check without a pass or failed check prevents recovery.

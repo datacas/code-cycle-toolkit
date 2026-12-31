@@ -1069,7 +1069,7 @@ def next_finding_id(record: ReviewRecord | Iterable[Finding]) -> str:
     return f"{FINDING_PREFIX}{next_number:03d}"
 
 
-def _candidate_fields(candidate: object, position: int, seen: set[str]) -> tuple[str, str, str]:
+def _validate_candidate(candidate: object, position: int, seen: set[str]) -> str:
     if not isinstance(candidate, dict):
         raise ContractError(f"review finding #{position} must be an object")
     local_id = candidate.get("id")
@@ -1090,7 +1090,18 @@ def _candidate_fields(candidate: object, position: int, seen: set[str]) -> tuple
         raise ContractError(f"review finding {label} has invalid status")
     if not isinstance(candidate.get("blocks_approval"), bool):
         raise ContractError(f"review finding {label} has invalid blocks_approval")
-    return local_id, candidate["title"], candidate["path"]
+    return local_id
+
+
+def validated_review_candidates(payload: dict, role: str) -> list[dict]:
+    """Check response-local candidates before reconciliation or ID assignment."""
+    candidates = payload.get("findings" if role == "review" else "new_findings")
+    if not isinstance(candidates, list):
+        raise ContractError("completed review requires finding lists")
+    seen: set[str] = set()
+    for position, candidate in enumerate(candidates, 1):
+        seen.add(_validate_candidate(candidate, position, seen))
+    return candidates
 
 
 def prepare_runtime_review(
@@ -1103,9 +1114,9 @@ def prepare_runtime_review(
     change an existing finding's outcome. Missing findings retain their state.
     """
     role = receipt["stage"]
-    new = payload.get("findings" if role == "review" else "new_findings")
+    new = validated_review_candidates(payload, role)
     verified = payload.get("verified_findings", []) if role == "rereview" else []
-    if not isinstance(new, list) or not isinstance(verified, list):
+    if not isinstance(verified, list):
         raise ContractError("completed review requires finding lists")
     findings = {f.id: f for f in prior.findings}
     prior_ids = set(findings)
@@ -1113,10 +1124,8 @@ def prepare_runtime_review(
     paths = dict(prior.paths)
     details: dict[str, str] = {}
     touched: set[str] = set()
-    candidates: set[str] = set()
-    for position, candidate in enumerate(new, 1):
-        local_id, title, path = _candidate_fields(candidate, position, candidates)
-        candidates.add(local_id)
+    for candidate in new:
+        local_id, title, path = candidate["id"], candidate["title"], candidate["path"]
         matches = [f for f in findings.values()
                    if _normalized_title(f.title) == _normalized_title(title)
                    and (not paths.get(f.id) or paths[f.id] == path)]

@@ -1414,6 +1414,32 @@ class ReviewRefusalTests(ParallelTestCase):
         self.assertFalse([item for item in cj.decisions(self.store.path, "owner/api", "API-7")
                           if item["component"] == "unattended_denial"])
 
+    def test_optional_read_recovers_temporary_ids_before_publication(self):
+        for role, key, local_id in (("review", "findings", "T1"),
+                                    ("rereview", "new_findings", "REV_1")):
+            with self.subTest(role=role):
+                candidate = dict(FINDING, id=local_id, title="Missing test", path="app.py",
+                                 description="Evidence", blocks_approval=False)
+                report = self.run_review("BLOCKED", "pwd", role=role, **{key: [candidate]})
+                self.assertEqual(AWAITING, report.verdict, report.explain())
+                self.assertFalse(report.permission_requests)
+                receipt, = contract.stage_evidence(self.github.items[-1].body)
+                self.assertEqual(AWAITING, receipt["status"])
+                self.assertEqual([dict(id="REV-001", status="open")], receipt["finding_outcomes"])
+
+    def test_optional_read_cannot_recover_invalid_candidates_or_temporary_verified_ids(self):
+        candidate = dict(FINDING, id="T1", title="Missing test", path="app.py", blocks_approval=False)
+        for fields in ({"new_findings": [dict(candidate, id=" ")]},
+                       {"new_findings": [dict(candidate, path=None)]},
+                       {"new_findings": [candidate, dict(candidate, title="Another")]},
+                       {"verified_findings": [candidate]}):
+            with self.subTest(fields=fields):
+                report = self.run_review("BLOCKED", "pwd", **fields)
+                self.assertFalse(report.approved, report.explain())
+                self.assertIn("reported BLOCKED", report.stopped_because)
+                self.assertFalse(self.github.items)
+                self.assertFalse(self.rows("ci"))
+
     def test_608_failed_review_honours_explicit_approval(self):
         report = self.run_review("failed", "git grep 'receipt' docs", role="review",
                                  completed_status="APPROVED")
